@@ -101,6 +101,12 @@ from deerflow_extension_api.runtime_bridge import (
 from deerflow_extension_api.settings import SettingsField
 from deerflow_extension_api.skill_mutations import AssessmentRef, AssetRevision, BundleFile, HostCheckResult, MutationCapabilities, Operation, Proposal, ProposalBundle, SkillMutationService, SkillRevisionView
 from deerflow_extension_api.state import ExtensionData
+from deerflow_extension_api.tool_transform import (
+    TOOL_TRANSFORMS_KEY,
+    append_tool_transform,
+    read_tool_transforms,
+    tool_result_source_digest,
+)
 
 #: Contract version. Before 1.0, minors may break and patches are additive.
 #: From 1.0 on, bump the major for breaking changes.
@@ -198,6 +204,10 @@ __all__ = [
     "TaskOutcome",
     "TaskStopDetail",
     "ToolDescriptor",
+    "TOOL_TRANSFORMS_KEY",
+    "append_tool_transform",
+    "read_tool_transforms",
+    "tool_result_source_digest",
     "canonical_hash",
     "canonical_json",
     "collect_release_policies",

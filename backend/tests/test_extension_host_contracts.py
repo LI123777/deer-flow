@@ -64,3 +64,73 @@ async def test_stale_browser_viewer_never_reaches_contributed_routes(monkeypatch
         for header in ({"X-Deerflow-Plugin-Viewer": "bob"}, {}):
             assert (await client.request(method, path, headers=header)).status_code == 200
         assert calls == ["provider", "provider"]
+
+
+# --- Tool-result transform trail: one format, two writers -------------------
+#
+# An extension that rewrites a ToolMessage cannot import the host helper under
+# `deerflow.agents.middlewares`, so the contract side lives in
+# `deerflow_extension_api.tool_transform`. These cases hold both writers to the
+# same key and entry shape, because a divergence silently breaks UI and receipt
+# classification instead of raising.
+
+_DIGEST = "b" * 64
+
+
+def test_transform_key_is_shared_between_contract_and_host() -> None:
+    from deerflow_extension_api import TOOL_TRANSFORMS_KEY as api_key
+
+    from deerflow.agents.middlewares.tool_transform_meta import TOOL_TRANSFORMS_KEY as host_key
+
+    assert api_key == host_key
+
+
+def test_extension_transform_entry_is_readable_by_the_host() -> None:
+    from deerflow_extension_api import append_tool_transform
+
+    from deerflow.agents.middlewares.tool_transform_meta import (
+        read_tool_transforms,
+        tool_result_source_digest,
+    )
+
+    kwargs: dict = {}
+    append_tool_transform(kwargs, "cache_aware_epoch_compacted", by="CacheAwareContextMiddleware", source_sha256=_DIGEST)
+
+    message = SimpleNamespace(additional_kwargs=kwargs)
+    assert read_tool_transforms(message) == (
+        {
+            "kind": "cache_aware_epoch_compacted",
+            "by": "CacheAwareContextMiddleware",
+            "version": "1",
+            "source_sha256": _DIGEST,
+        },
+    )
+    assert tool_result_source_digest(message) == _DIGEST
+
+
+def test_host_transform_entry_is_readable_by_the_contract() -> None:
+    from deerflow_extension_api import read_tool_transforms, tool_result_source_digest
+
+    from deerflow.agents.middlewares.tool_transform_meta import append_tool_transform as host_append
+
+    kwargs: dict = {}
+    host_append(kwargs, "externalized", by="ToolOutputBudgetMiddleware", source_sha256=_DIGEST)
+
+    message = SimpleNamespace(additional_kwargs=kwargs)
+    assert [entry["kind"] for entry in read_tool_transforms(message)] == ["externalized"]
+    assert tool_result_source_digest(message) == _DIGEST
+
+
+def test_transform_trail_keeps_append_order_and_ignores_malformed_digests() -> None:
+    from deerflow_extension_api import append_tool_transform, tool_result_source_digest
+
+    from deerflow.agents.middlewares.tool_transform_meta import append_tool_transform as host_append
+    from deerflow.agents.middlewares.tool_transform_meta import read_tool_transforms
+
+    kwargs: dict = {}
+    append_tool_transform(kwargs, "first", by="extension", source_sha256="not-a-digest")
+    host_append(kwargs, "second", by="host")
+
+    message = SimpleNamespace(additional_kwargs=kwargs)
+    assert [entry["kind"] for entry in read_tool_transforms(message)] == ["first", "second"]
+    assert tool_result_source_digest(message) is None
