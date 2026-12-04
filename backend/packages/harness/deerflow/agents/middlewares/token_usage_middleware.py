@@ -2,22 +2,253 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
+from collections.abc import Awaitable, Callable
 from typing import Any, override
 
 from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.todo import Todo
+from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.runtime import Runtime
 
+from deerflow.agents.middlewares.tool_transform_meta import read_tool_transforms
 from deerflow.subagents.status_contract import SUBAGENT_TOKEN_USAGE_KEY, normalize_token_usage
 
 logger = logging.getLogger(__name__)
 
 TOKEN_USAGE_ATTRIBUTION_KEY = "token_usage_attribution"
 SUBAGENT_TOKEN_USAGE_ATTRIBUTED_KEY = "subagent_token_usage_attributed"
+PROMPT_CACHE_METRICS_KEY = "prompt_cache_metrics"
+
+_CACHE_BUST_MIN_INPUT_TOKENS = 1024
+_CACHE_BUST_PRIOR_HIT_FLOOR = 0.40
+_CACHE_BUST_DROP_THRESHOLD = 0.35
+
+
+def _extract_cache_read_tokens(message: AIMessage) -> int:
+    """Read provider-normalized cache-hit input tokens (Qwen, DeepSeek, OpenAI, Anthropic)."""
+    usage = getattr(message, "usage_metadata", None) or {}
+    details = usage.get("input_token_details") or {}
+    raw = details.get("cache_read")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    resp_meta = getattr(message, "response_metadata", None) or {}
+    tok_usage = resp_meta.get("token_usage") or {}
+    ptd = tok_usage.get("prompt_tokens_details") or {}
+    for candidate in (ptd.get("cached_tokens"), tok_usage.get("cached_tokens"), tok_usage.get("prompt_cache_hit_tokens")):
+        if isinstance(candidate, int) and candidate > 0:
+            return candidate
+    return 0
+
+
+def _message_prefix_fingerprint(message: Any) -> tuple[str, str, str | None]:
+    """Return ``(digest16, message_type, latest_transform_tag)`` for prefix diffing."""
+    msg_type = str(getattr(message, "type", type(message).__name__))
+    payload: dict[str, Any] = {
+        "type": msg_type,
+        "content": getattr(message, "content", None),
+    }
+    if isinstance(message, AIMessage) and message.tool_calls:
+        payload["tool_calls"] = [
+            {"id": tc.get("id"), "name": tc.get("name"), "args": tc.get("args")}
+            for tc in message.tool_calls
+        ]
+    if isinstance(message, ToolMessage):
+        payload["tool_call_id"] = message.tool_call_id
+        payload["name"] = message.name
+
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+    transforms = read_tool_transforms(message)
+    transform_tag: str | None = None
+    if transforms:
+        latest = transforms[-1]
+        by = str(latest.get("by") or "unknown")
+        kind = str(latest.get("kind") or "transformed")
+        transform_tag = f"{by}:{kind}"
+    return digest, msg_type, transform_tag
+
+
+def _snapshot_request_prefix(request: ModelRequest) -> list[tuple[str, str, str | None]]:
+    """Capture model-visible message fingerprints including system_message at index 0."""
+    entries: list[tuple[str, str, str | None]] = []
+    system_message = getattr(request, "system_message", None)
+    if system_message is not None:
+        entries.append(_message_prefix_fingerprint(system_message))
+    for msg in getattr(request, "messages", ()) or ():
+        entries.append(_message_prefix_fingerprint(msg))
+    return entries
+
+
+def _diff_prefix_snapshots(
+    prev: list[tuple[str, str, str | None]] | None,
+    curr: list[tuple[str, str, str | None]],
+) -> dict[str, Any]:
+    """Compare consecutive model-request prefixes and classify any divergence."""
+    if prev is None:
+        return {
+            "prefix_preserved": None,
+            "first_diverged_index": None,
+            "suspected_cause": None,
+        }
+
+    common = 0
+    for a, b in zip(prev, curr, strict=False):
+        if a[0] == b[0]:
+            common += 1
+        else:
+            break
+
+    if common >= len(prev):
+        return {
+            "prefix_preserved": True,
+            "first_diverged_index": None,
+            "suspected_cause": None,
+        }
+
+    if common >= len(curr):
+        cause = "history_truncated"
+    elif curr[common][1] == "system" or prev[common][1] == "system":
+        cause = "system_message_mutated"
+    elif curr[common][2] is not None:
+        cause = f"tool_transform:{curr[common][2]}"
+    else:
+        cause = "prefix_message_mutated"
+
+    return {
+        "prefix_preserved": False,
+        "first_diverged_index": common,
+        "suspected_cause": cause,
+    }
+
+
+def _build_prompt_cache_metrics(
+    messages: list[Any],
+    current: AIMessage,
+    *,
+    prefix_diff: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Compute per-step prompt-cache hit rate and cache-bust attribution."""
+    usage = getattr(current, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        return None
+    input_tokens = int(usage.get("input_tokens", 0) or 0)
+    output_tokens = int(usage.get("output_tokens", 0) or 0)
+    if input_tokens <= 0:
+        return None
+    cache_read = min(input_tokens, _extract_cache_read_tokens(current))
+    cache_miss = max(0, input_tokens - cache_read)
+    hit_rate = round(cache_read / input_tokens, 4)
+
+    prev_hit_rate: float | None = None
+    for prior in reversed(messages[:-1]):
+        if not isinstance(prior, AIMessage):
+            continue
+        prior_kwargs = getattr(prior, "additional_kwargs", None) or {}
+        prior_metrics = prior_kwargs.get(PROMPT_CACHE_METRICS_KEY)
+        if isinstance(prior_metrics, dict) and isinstance(prior_metrics.get("cache_hit_rate"), (int, float)):
+            prev_hit_rate = float(prior_metrics["cache_hit_rate"])
+            break
+        prior_usage = getattr(prior, "usage_metadata", None)
+        if isinstance(prior_usage, dict) and int(prior_usage.get("input_tokens", 0) or 0) > 0:
+            prior_in = int(prior_usage["input_tokens"])
+            prev_hit_rate = min(prior_in, _extract_cache_read_tokens(prior)) / prior_in
+            break
+
+    cache_bust_suspected = prev_hit_rate is not None and input_tokens >= _CACHE_BUST_MIN_INPUT_TOKENS and prev_hit_rate >= _CACHE_BUST_PRIOR_HIT_FLOOR and (prev_hit_rate - hit_rate) >= _CACHE_BUST_DROP_THRESHOLD
+
+    prefix_preserved = prefix_diff.get("prefix_preserved") if isinstance(prefix_diff, dict) else None
+    first_diverged_index = prefix_diff.get("first_diverged_index") if isinstance(prefix_diff, dict) else None
+    suspected_cause = prefix_diff.get("suspected_cause") if isinstance(prefix_diff, dict) else None
+    if cache_bust_suspected and prefix_preserved is True and suspected_cause is None:
+        suspected_cause = "provider_replica_miss"
+
+    return {
+        "version": 1,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_miss_tokens": cache_miss,
+        "cache_hit_rate": hit_rate,
+        "previous_cache_hit_rate": round(prev_hit_rate, 4) if prev_hit_rate is not None else None,
+        "cache_bust_suspected": cache_bust_suspected,
+        "prefix_preserved": prefix_preserved,
+        "first_diverged_index": first_diverged_index,
+        "suspected_cause": suspected_cause,
+    }
+
+
+def summarize_prompt_cache_economics(
+    messages: list[Any],
+    *,
+    input_per_million: float = 0.8,
+    input_cache_hit_per_million: float = 0.16,
+    output_per_million: float = 2.0,
+    currency: str = "CNY",
+) -> dict[str, Any]:
+    """Aggregate run-level prompt-cache hit rate, suspected busts, and effective billed cost."""
+    total_in = 0
+    total_hit = 0
+    total_out = 0
+    bust_steps: list[int] = []
+    bust_causes: dict[str, int] = defaultdict(int)
+    ai_step = 0
+    prev_rate: float | None = None
+
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        usage = getattr(msg, "usage_metadata", None)
+        if not isinstance(usage, dict):
+            continue
+        in_tok = int(usage.get("input_tokens", 0) or 0)
+        out_tok = int(usage.get("output_tokens", 0) or 0)
+        if in_tok <= 0 and out_tok <= 0:
+            continue
+        ai_step += 1
+        hit_tok = min(in_tok, _extract_cache_read_tokens(msg))
+        rate = (hit_tok / in_tok) if in_tok > 0 else 0.0
+        kwargs = getattr(msg, "additional_kwargs", None) or {}
+        stamped = kwargs.get(PROMPT_CACHE_METRICS_KEY)
+        is_bust = (
+            bool(stamped.get("cache_bust_suspected"))
+            if isinstance(stamped, dict) and "cache_bust_suspected" in stamped
+            else (prev_rate is not None and in_tok >= _CACHE_BUST_MIN_INPUT_TOKENS and prev_rate >= _CACHE_BUST_PRIOR_HIT_FLOOR and (prev_rate - rate) >= _CACHE_BUST_DROP_THRESHOLD)
+        )
+        if is_bust:
+            bust_steps.append(ai_step)
+            cause = stamped.get("suspected_cause") if isinstance(stamped, dict) else None
+            bust_causes[str(cause or "unknown")] += 1
+        total_in += in_tok
+        total_hit += hit_tok
+        total_out += out_tok
+        prev_rate = rate
+
+    total_miss = max(0, total_in - total_hit)
+    effective_cost = (total_miss * input_per_million + total_hit * input_cache_hit_per_million + total_out * output_per_million) / 1_000_000.0
+    uncached_cost = (total_in * input_per_million + total_out * output_per_million) / 1_000_000.0
+    return {
+        "steps": ai_step,
+        "total_input_tokens": total_in,
+        "total_cache_read_tokens": total_hit,
+        "total_cache_miss_tokens": total_miss,
+        "total_output_tokens": total_out,
+        "overall_cache_hit_rate": round((total_hit / total_in) if total_in > 0 else 0.0, 4),
+        "cache_bust_count": len(bust_steps),
+        "cache_bust_steps": bust_steps,
+        "bust_causes": dict(bust_causes),
+        "effective_cost": round(effective_cost, 6),
+        "uncached_baseline_cost": round(uncached_cost, 6),
+        "cache_savings": round(max(0.0, uncached_cost - effective_cost), 6),
+        "currency": currency,
+    }
 
 
 def _string_arg(value: Any) -> str | None:
@@ -351,9 +582,64 @@ def _attribute_completed_subagent_usage(messages: list[Any]) -> dict[int, AIMess
 
 
 class TokenUsageMiddleware(AgentMiddleware):
-    """Logs token usage from model responses and annotates the AI step."""
+    """Logs token usage from model responses, tracks prefix stability, and annotates each AI step."""
 
-    def _apply(self, state: AgentState) -> dict | None:
+    def __init__(self, *, max_tracked_runs: int = 100) -> None:
+        super().__init__()
+        self._max_tracked_runs = max(1, max_tracked_runs)
+        self._lock = threading.Lock()
+        self._prev_prefixes: OrderedDict[tuple[str, str], list[tuple[str, str, str | None]]] = OrderedDict()
+        self._latest_diffs: dict[tuple[str, str], dict[str, Any]] = {}
+
+    @staticmethod
+    def _scope_key(runtime: Runtime | None) -> tuple[str, str]:
+        ctx = getattr(runtime, "context", None)
+        if isinstance(ctx, dict):
+            thread_id = str(ctx.get("thread_id") or "default")
+            run_id = str(ctx.get("run_id") or "default")
+            return thread_id, run_id
+        return "default", "default"
+
+    def reset(self, thread_id: str | None = None) -> None:
+        with self._lock:
+            if thread_id is None:
+                self._prev_prefixes.clear()
+                self._latest_diffs.clear()
+            else:
+                keys = [k for k in self._prev_prefixes if k[0] == thread_id]
+                for k in keys:
+                    self._prev_prefixes.pop(k, None)
+                    self._latest_diffs.pop(k, None)
+
+    def _record_model_request(self, request: ModelRequest) -> None:
+        scope = self._scope_key(getattr(request, "runtime", None))
+        curr = _snapshot_request_prefix(request)
+        with self._lock:
+            prev = self._prev_prefixes.get(scope)
+            diff = _diff_prefix_snapshots(prev, curr)
+            self._prev_prefixes[scope] = curr
+            self._prev_prefixes.move_to_end(scope)
+            self._latest_diffs[scope] = diff
+            while len(self._prev_prefixes) > self._max_tracked_runs:
+                evicted, _ = self._prev_prefixes.popitem(last=False)
+                self._latest_diffs.pop(evicted, None)
+
+    def _consume_latest_diff(self, runtime: Runtime | None) -> dict[str, Any] | None:
+        scope = self._scope_key(runtime)
+        with self._lock:
+            return self._latest_diffs.pop(scope, None)
+
+    @override
+    def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelCallResult:
+        self._record_model_request(request)
+        return handler(request)
+
+    @override
+    async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelCallResult:
+        self._record_model_request(request)
+        return await handler(request)
+
+    def _apply(self, state: AgentState, runtime: Runtime | None = None) -> dict | None:
         messages = state.get("messages", [])
         if not messages:
             return None
@@ -386,23 +672,39 @@ class TokenUsageMiddleware(AgentMiddleware):
 
         todos = state.get("todos") or []
         attribution = _build_attribution(last, todos if isinstance(todos, list) else [])
+        prefix_diff = self._consume_latest_diff(runtime)
+        cache_metrics = _build_prompt_cache_metrics(messages, last, prefix_diff=prefix_diff)
         additional_kwargs = dict(getattr(last, "additional_kwargs", {}) or {})
 
-        if additional_kwargs.get(TOKEN_USAGE_ATTRIBUTION_KEY) == attribution:
+        attribution_same = additional_kwargs.get(TOKEN_USAGE_ATTRIBUTION_KEY) == attribution
+        cache_same = (cache_metrics is None) or (additional_kwargs.get(PROMPT_CACHE_METRICS_KEY) == cache_metrics)
+        if attribution_same and cache_same:
             return {"messages": [state_updates[idx] for idx in sorted(state_updates)]} if state_updates else None
 
         additional_kwargs[TOKEN_USAGE_ATTRIBUTION_KEY] = attribution
+        if cache_metrics is not None:
+            additional_kwargs[PROMPT_CACHE_METRICS_KEY] = cache_metrics
+            if cache_metrics["cache_bust_suspected"]:
+                logger.warning(
+                    "Prompt cache bust suspected: hit_rate dropped from %.1f%% to %.1f%% (input=%d, cache_read=%d, cause=%s, diverged_idx=%s)",
+                    (cache_metrics["previous_cache_hit_rate"] or 0.0) * 100.0,
+                    cache_metrics["cache_hit_rate"] * 100.0,
+                    cache_metrics["input_tokens"],
+                    cache_metrics["cache_read_tokens"],
+                    cache_metrics.get("suspected_cause"),
+                    cache_metrics.get("first_diverged_index"),
+                )
         updated_msg = last.model_copy(update={"additional_kwargs": additional_kwargs})
         state_updates[len(messages) - 1] = updated_msg
         return {"messages": [state_updates[idx] for idx in sorted(state_updates)]}
 
     @override
     def after_model(self, state: AgentState, runtime: Runtime) -> dict | None:
-        return self._apply(state)
+        return self._apply(state, runtime)
 
     @override
     async def aafter_model(self, state: AgentState, runtime: Runtime) -> dict | None:
-        return self._apply(state)
+        return self._apply(state, runtime)
 
 
 class CompletedSubagentUsageMiddleware(AgentMiddleware):

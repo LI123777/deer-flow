@@ -474,3 +474,151 @@ async def test_todo_validation_remains_recoverable_with_token_attribution(status
     dispatch = next(message for message in result["messages"] if isinstance(message, AIMessage) and message.tool_calls)
     assert dispatch.tool_calls[0]["args"] == {"todos": [todo]}
     assert dispatch.additional_kwargs[TOKEN_USAGE_ATTRIBUTION_KEY]["tool_call_ids"] == ["todo-call"]
+
+
+class TestPromptCacheEconomicsAndBustAttribution:
+    """Module B1 telemetry: prompt-cache hit rate, suspected cache-bust detection, and effective cost."""
+
+    def test_stamps_prompt_cache_metrics_and_flags_cache_bust(self, caplog):
+        from deerflow.agents.middlewares.token_usage_middleware import (
+            PROMPT_CACHE_METRICS_KEY,
+            summarize_prompt_cache_economics,
+        )
+
+        mw = TokenUsageMiddleware()
+        turn1 = AIMessage(
+            content="step 1",
+            usage_metadata={"input_tokens": 3000, "output_tokens": 50, "total_tokens": 3050, "input_token_details": {"cache_read": 0}},
+        )
+        turn2 = AIMessage(
+            content="step 2",
+            usage_metadata={"input_tokens": 5500, "output_tokens": 60, "total_tokens": 5560, "input_token_details": {"cache_read": 5000}},
+        )
+        turn3_busted = AIMessage(
+            content="step 3",
+            usage_metadata={"input_tokens": 3200, "output_tokens": 40, "total_tokens": 3240, "input_token_details": {"cache_read": 0}},
+        )
+
+        r1 = mw.after_model({"messages": [turn1]}, _make_runtime())
+        m1 = r1["messages"][0]
+        assert m1.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_hit_rate"] == 0.0
+        assert m1.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_bust_suspected"] is False
+
+        r2 = mw.after_model({"messages": [m1, turn2]}, _make_runtime())
+        m2 = r2["messages"][0]
+        assert m2.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_hit_rate"] == pytest.approx(5000 / 5500, abs=1e-4)
+        assert m2.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_bust_suspected"] is False
+
+        with caplog.at_level("WARNING"):
+            r3 = mw.after_model({"messages": [m1, m2, turn3_busted]}, _make_runtime())
+        m3 = r3["messages"][0]
+        assert m3.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_bust_suspected"] is True
+        assert "Prompt cache bust suspected" in caplog.text
+
+        summary = summarize_prompt_cache_economics(
+            [m1, m2, m3],
+            input_per_million=0.8,
+            input_cache_hit_per_million=0.16,
+            output_per_million=2.0,
+            currency="CNY",
+        )
+        assert summary["steps"] == 3
+        assert summary["total_input_tokens"] == 11700
+        assert summary["total_cache_read_tokens"] == 5000
+        assert summary["cache_bust_count"] == 1
+        assert summary["cache_bust_steps"] == [3]
+        assert summary["effective_cost"] < summary["uncached_baseline_cost"]
+
+    def test_prefix_diff_attributes_tool_transform_vs_system_mutation_vs_provider_replica_miss(self):
+        from types import SimpleNamespace
+
+        from langchain_core.messages import SystemMessage
+
+        from deerflow.agents.middlewares.token_usage_middleware import (
+            PROMPT_CACHE_METRICS_KEY,
+            summarize_prompt_cache_economics,
+        )
+        from deerflow.agents.middlewares.tool_transform_meta import append_tool_transform
+
+        mw = TokenUsageMiddleware()
+        runtime = _make_runtime()
+        sys1 = SystemMessage(content="System v1 " * 200)
+        u1 = HumanMessage(content="Audit repo")
+        a1 = AIMessage(content="", tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "a.py"}}])
+        t1_raw = ToolMessage(content="X" * 4000, tool_call_id="c1", name="read_file")
+
+        def _req(sys_msg, msgs):
+            return SimpleNamespace(system_message=sys_msg, messages=msgs, runtime=runtime)
+
+        # Turn 1: cold start
+        mw.wrap_model_call(_req(sys1, [u1]), lambda r: r)
+        r1 = mw.after_model(
+            {"messages": [u1, AIMessage(content="ok1", usage_metadata={"input_tokens": 2000, "output_tokens": 20, "total_tokens": 2020, "input_token_details": {"cache_read": 0}})]},
+            runtime,
+        )
+        m1 = r1["messages"][0]
+        assert m1.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["prefix_preserved"] is None
+
+        # Turn 2: append-only (prefix preserved) -> high cache hit
+        mw.wrap_model_call(_req(sys1, [u1, a1, t1_raw]), lambda r: r)
+        r2 = mw.after_model(
+            {"messages": [m1, a1, t1_raw, AIMessage(content="ok2", usage_metadata={"input_tokens": 3500, "output_tokens": 20, "total_tokens": 3520, "input_token_details": {"cache_read": 3200}})]},
+            runtime,
+        )
+        m2 = r2["messages"][0]
+        assert m2.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["prefix_preserved"] is True
+        assert m2.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["suspected_cause"] is None
+
+        # Turn 3: append-only prefix 100% preserved, yet provider drops cache_read -> provider_replica_miss!
+        u2 = HumanMessage(content="Next check")
+        mw.wrap_model_call(_req(sys1, [u1, a1, t1_raw, u2]), lambda r: r)
+        r3 = mw.after_model(
+            {"messages": [m1, m2, u2, AIMessage(content="ok3", usage_metadata={"input_tokens": 3600, "output_tokens": 20, "total_tokens": 3620, "input_token_details": {"cache_read": 0}})]},
+            runtime,
+        )
+        m3 = r3["messages"][0]
+        assert m3.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["cache_bust_suspected"] is True
+        assert m3.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["prefix_preserved"] is True
+        assert m3.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["suspected_cause"] == "provider_replica_miss"
+
+        # Turn 4: warm hit again, then Turn 5: middleware compacts t1_raw with append_tool_transform!
+        u3 = HumanMessage(content="More")
+        mw.wrap_model_call(_req(sys1, [u1, a1, t1_raw, u2, u3]), lambda r: r)
+        r4 = mw.after_model(
+            {"messages": [m1, m2, m3, u3, AIMessage(content="ok4", usage_metadata={"input_tokens": 3700, "output_tokens": 20, "total_tokens": 3720, "input_token_details": {"cache_read": 3500}})]},
+            runtime,
+        )
+        m4 = r4["messages"][0]
+
+        compacted_kwargs: dict = {}
+        append_tool_transform(compacted_kwargs, "cache_aware_epoch_compacted", by="CacheAwareContextMiddleware", source_sha256="a" * 64)
+        t1_compacted = t1_raw.model_copy(update={"content": "shortened", "additional_kwargs": compacted_kwargs})
+        mw.wrap_model_call(_req(sys1, [u1, a1, t1_compacted, u2, u3]), lambda r: r)
+        r5 = mw.after_model(
+            {"messages": [m1, m2, m3, m4, AIMessage(content="ok5", usage_metadata={"input_tokens": 2200, "output_tokens": 20, "total_tokens": 2220, "input_token_details": {"cache_read": 500}})]},
+            runtime,
+        )
+        m5 = r5["messages"][0]
+        metrics5 = m5.additional_kwargs[PROMPT_CACHE_METRICS_KEY]
+        assert metrics5["cache_bust_suspected"] is True
+        assert metrics5["prefix_preserved"] is False
+        assert metrics5["first_diverged_index"] == 3  # [0]=sys1, [1]=u1, [2]=a1, [3]=t1
+        assert metrics5["suspected_cause"] == "tool_transform:CacheAwareContextMiddleware:cache_aware_epoch_compacted"
+
+        # Turn 6: SystemMessage mutated at index 0 -> system_message_mutated!
+        sys2 = SystemMessage(content="System v2 mutated " * 200)
+        mw.wrap_model_call(_req(sys2, [u1, a1, t1_compacted, u2, u3]), lambda r: r)
+        r6 = mw.after_model(
+            {"messages": [m1, m2, m3, m4, m5, AIMessage(content="ok6", usage_metadata={"input_tokens": 2250, "output_tokens": 20, "total_tokens": 2270, "input_token_details": {"cache_read": 0}})]},
+            runtime,
+        )
+        m6 = r6["messages"][0]
+        assert m6.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["first_diverged_index"] == 0
+        assert m6.additional_kwargs[PROMPT_CACHE_METRICS_KEY]["suspected_cause"] == "system_message_mutated"
+
+        summary = summarize_prompt_cache_economics([m1, m2, m3, m4, m5, m6])
+        assert summary["cache_bust_count"] == 2
+        assert summary["bust_causes"] == {
+            "provider_replica_miss": 1,
+            "tool_transform:CacheAwareContextMiddleware:cache_aware_epoch_compacted": 1,
+        }
