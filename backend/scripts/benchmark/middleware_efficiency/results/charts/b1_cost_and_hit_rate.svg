@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="400" viewBox="0 0 880 400" role="img">
+  <style>
+    .title { font: 700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .sub { font: 400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #59636e; }
+    .label { font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .val { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #1f2328; }
+    .axis { font: 400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #59636e; }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="399" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="24" y="34" class="title">Module B1: Long-Horizon Prompt-Cache Economics (6 Trajectories, 12-40 Turns)</text>
+  <text x="24" y="54" class="sub">Effective billed cost (CNY) and KV prefix cache hit rate under DeepSeek (2.0/0.2) and Qwen (0.8/0.16) pricing</text>
+  <rect x="24" y="72" width="402" height="296" rx="8" fill="#f6f8fa" stroke="#eaeef2"/>
+  <text x="38" y="96" class="label">DeepSeek Pricing (2.0 / 0.2 CNY per 1M)</text>
+  <text x="38" y="118" class="label">Vanilla Baseline</text>
+  <text x="412" y="118" text-anchor="end" class="axis">hit 93.0% | busts 0</text>
+  <rect x="38" y="126" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="126" width="166" height="20" rx="4" fill="#0969da"/>
+  <text x="212" y="140" class="val">¥1.2598 (baseline)</text>
+  <text x="38" y="178" class="label">Elide Writes (#7319)</text>
+  <text x="412" y="178" text-anchor="end" class="axis">hit 90.3% | busts 8</text>
+  <rect x="38" y="186" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="186" width="182" height="20" rx="4" fill="#d97706"/>
+  <text x="228" y="200" class="val">¥1.3816 (+9.7%)</text>
+  <text x="38" y="238" class="label">Naive Per-Turn Prune</text>
+  <text x="412" y="238" text-anchor="end" class="axis">hit 56.2% | busts 100</text>
+  <rect x="38" y="246" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="246" width="203" height="20" rx="4" fill="#cf222e"/>
+  <text x="249" y="260" class="val">¥1.5383 (+22.1%)</text>
+  <text x="38" y="298" class="label">Cache-Aware Epoch (B1)</text>
+  <text x="412" y="298" text-anchor="end" class="axis">hit 82.7% | busts 14</text>
+  <rect x="38" y="306" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="306" width="142" height="20" rx="4" fill="#1a7f37"/>
+  <text x="188" y="320" class="val">¥1.0790 (-14.3%)</text>
+  <rect x="454" y="72" width="402" height="296" rx="8" fill="#f6f8fa" stroke="#eaeef2"/>
+  <text x="468" y="96" class="label">Qwen Pricing (0.8 / 0.16 CNY per 1M)</text>
+  <text x="468" y="118" class="label">Vanilla Baseline</text>
+  <text x="842" y="118" text-anchor="end" class="axis">hit 93.0% | busts 0</text>
+  <rect x="468" y="126" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="468" y="126" width="195" height="20" rx="4" fill="#0969da"/>
+  <text x="671" y="140" class="val">¥0.7928 (baseline)</text>
+  <text x="468" y="178" class="label">Elide Writes (#7319)</text>
+  <text x="842" y="178" text-anchor="end" class="axis">hit 90.3% | busts 8</text>
+  <rect x="468" y="186" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="468" y="186" width="203" height="20" rx="4" fill="#d97706"/>
+  <text x="679" y="200" class="val">¥0.8233 (+3.9%)</text>
+  <text x="468" y="238" class="label">Naive Per-Turn Prune</text>
+  <text x="842" y="238" text-anchor="end" class="axis">hit 56.2% | busts 100</text>
+  <rect x="468" y="246" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="468" y="246" width="171" height="20" rx="4" fill="#cf222e"/>
+  <text x="647" y="260" class="val">¥0.6961 (-12.2%)</text>
+  <text x="468" y="298" class="label">Cache-Aware Epoch (B1)</text>
+  <text x="842" y="298" text-anchor="end" class="axis">hit 82.8% | busts 14</text>
+  <rect x="468" y="306" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="468" y="306" width="142" height="20" rx="4" fill="#1a7f37"/>
+  <text x="618" y="320" class="val">¥0.5785 (-27.0%)</text>
+  <text x="24" y="386" class="axis">Sources: results/v4-long-horizon.json (DeepSeek) and results/v3-full-module-b-qwen.json (Qwen)</text>
+</svg>

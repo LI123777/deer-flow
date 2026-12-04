@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="390" viewBox="0 0 880 390" role="img">
+  <style>
+    .title { font: 700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .sub { font: 400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #59636e; }
+    .label { font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .val { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #1f2328; }
+    .axis { font: 400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #59636e; }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="389" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="24" y="34" class="title">Live DashScope qwen-plus Validation (Real API Calls and Real Billed Usage)</text>
+  <text x="24" y="54" class="sub">10-turn prompt-cache ablation + 8-task real create_agent multi-step suite (adaptive p_hit, B2 traps, B3 cache)</text>
+  <rect x="24" y="72" width="402" height="284" rx="8" fill="#f6f8fa" stroke="#eaeef2"/>
+  <text x="38" y="96" class="label">Live B1: 10-Turn qwen-plus Cost &amp; Cache Hit</text>
+  <text x="38" y="124" class="label">Vanilla Baseline</text>
+  <text x="412" y="124" text-anchor="end" class="axis">avg hit 33.9%</text>
+  <rect x="38" y="132" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="132" width="200" height="20" rx="4" fill="#0969da"/>
+  <text x="246" y="146" class="val">¥0.0863</text>
+  <text x="38" y="190" class="label">Cache-Aware Epoch (B1)</text>
+  <text x="412" y="190" text-anchor="end" class="axis">avg hit 28.4%</text>
+  <rect x="38" y="198" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="198" width="144" height="20" rx="4" fill="#1a7f37"/>
+  <text x="190" y="212" class="val">¥0.0623</text>
+  <text x="38" y="256" class="label">Naive Per-Turn Prune</text>
+  <text x="412" y="256" text-anchor="end" class="axis">avg hit 19.1%</text>
+  <rect x="38" y="264" width="240" height="20" rx="4" fill="#eaeef2"/>
+  <rect x="38" y="264" width="107" height="20" rx="4" fill="#d97706"/>
+  <text x="153" y="278" class="val">¥0.0462</text>
+  <text x="38" y="340" class="axis">Post-epoch turns 8-9 hit 99.2% / 98.9%; -27.8% cost vs vanilla</text>
+  <rect x="454" y="72" width="402" height="284" rx="8" fill="#f6f8fa" stroke="#eaeef2"/>
+  <text x="468" y="96" class="label">Live 8-Task Suite v2 (qwen-plus, ¥0.107 Total)</text>
+  <text x="468" y="118" class="label">T1 B1 Codebase Audit Cost</text>
+  <text x="842" y="118" text-anchor="end" class="val">-39.4%</text>
+  <rect x="468" y="123" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="123" width="173" height="10" rx="3" fill="#9ca3af"/>
+  <text x="676" y="132" class="axis">Base: 27.0 m¥</text>
+  <rect x="468" y="136" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="136" width="105" height="10" rx="3" fill="#1a7f37"/>
+  <text x="676" y="145" class="val">Mod B: 16.4 m¥</text>
+  <text x="468" y="172" class="label">T3 B2 SDK/403 Trap Execs</text>
+  <text x="842" y="172" text-anchor="end" class="val">-50.0%</text>
+  <rect x="468" y="177" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="177" width="173" height="10" rx="3" fill="#9ca3af"/>
+  <text x="676" y="186" class="axis">Base: 10.0 calls</text>
+  <rect x="468" y="190" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="190" width="86" height="10" rx="3" fill="#0d9488"/>
+  <text x="676" y="199" class="val">Mod B: 5.0 calls</text>
+  <text x="468" y="226" class="label">T4 B2 Ping-Pong Trap Execs</text>
+  <text x="842" y="226" text-anchor="end" class="val">-72.7%</text>
+  <rect x="468" y="231" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="231" width="173" height="10" rx="3" fill="#9ca3af"/>
+  <text x="676" y="240" class="axis">Base: 11.0 calls</text>
+  <rect x="468" y="244" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="244" width="47" height="10" rx="3" fill="#0969da"/>
+  <text x="676" y="253" class="val">Mod B: 3.0 calls</text>
+  <text x="468" y="280" class="label">T6 B3 Subagent Backend</text>
+  <text x="842" y="280" text-anchor="end" class="val">-42.9%</text>
+  <rect x="468" y="285" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="285" width="173" height="10" rx="3" fill="#9ca3af"/>
+  <text x="676" y="294" class="axis">Base: 7.0 calls</text>
+  <rect x="468" y="298" width="200" height="10" rx="3" fill="#eaeef2"/>
+  <rect x="468" y="298" width="99" height="10" rx="3" fill="#8250df"/>
+  <text x="676" y="307" class="val">Mod B: 4.0 calls</text>
+  <text x="468" y="340" class="axis">T2 attr=True | T5 2-bug FP=0 | T6/T7 stale=0 | T8 -37.5% backend</text>
+  <text x="24" y="376" class="axis">Sources: results/live-qwen-ablation.json and results/live-suite-v2.json</text>
+</svg>

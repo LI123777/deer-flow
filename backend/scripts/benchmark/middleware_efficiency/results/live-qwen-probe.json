@@ -1,0 +1,52 @@
+{
+  "model": "qwen-plus",
+  "middleware_count": 33,
+  "summarization_active": true,
+  "turns": [
+    {
+      "turn": 1,
+      "scenario": "cold_prefill",
+      "latency_s": 0.615,
+      "input_tokens": 2691,
+      "cache_read": 0,
+      "cache_miss": 2691,
+      "cache_hit_rate": 0.0,
+      "output_tokens": 5,
+      "effective_cost_cny": 0.002163
+    },
+    {
+      "turn": 2,
+      "scenario": "append_with_large_tool",
+      "latency_s": 1.699,
+      "input_tokens": 5666,
+      "cache_read": 0,
+      "cache_miss": 5666,
+      "cache_hit_rate": 0.0,
+      "output_tokens": 50,
+      "effective_cost_cny": 0.004633
+    },
+    {
+      "turn": 3,
+      "scenario": "append_prefix_preserved",
+      "latency_s": 0.806,
+      "input_tokens": 5739,
+      "cache_read": 5568,
+      "cache_miss": 171,
+      "cache_hit_rate": 0.9702,
+      "output_tokens": 12,
+      "effective_cost_cny": 0.001052
+    },
+    {
+      "turn": 4,
+      "scenario": "naive_mid_history_prune_cache_bust",
+      "latency_s": 0.632,
+      "input_tokens": 3050,
+      "cache_read": 0,
+      "cache_miss": 3050,
+      "cache_hit_rate": 0.0,
+      "output_tokens": 7,
+      "effective_cost_cny": 0.002454
+    }
+  ],
+  "total_probe_cost_cny": 0.010302
+}

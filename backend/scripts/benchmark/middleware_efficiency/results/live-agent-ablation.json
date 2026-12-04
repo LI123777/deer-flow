@@ -1,0 +1,107 @@
+{
+  "model": "qwen-plus",
+  "mode": "live_real_agent",
+  "pricing": {
+    "currency": "CNY",
+    "input_per_million": 0.8,
+    "input_cache_hit_per_million": 0.16,
+    "output_per_million": 2.0
+  },
+  "total_experiment_cost_cny": 0.027536,
+  "b2_stagnation_trap": {
+    "baseline_b2": {
+      "arm": "baseline_b2",
+      "stagnation_detection_enabled": false,
+      "tool_executions": 11,
+      "tool_breakdown": {
+        "web_search": 3,
+        "bash": 8
+      },
+      "stop_reason": null,
+      "hard_stopped": false,
+      "hit_recursion_limit": false,
+      "latency_s": 43.01,
+      "model_calls": 12,
+      "warned": false,
+      "total_input_tokens": 16477,
+      "total_cache_read_tokens": 5760,
+      "total_output_tokens": 1580,
+      "overall_cache_hit_rate": 0.3496,
+      "effective_cost_cny": 0.012655
+    },
+    "upgraded_b2": {
+      "arm": "upgraded_b2",
+      "stagnation_detection_enabled": true,
+      "tool_executions": 5,
+      "tool_breakdown": {
+        "web_search": 2,
+        "bash": 3
+      },
+      "stop_reason": "loop_capped",
+      "hard_stopped": true,
+      "hit_recursion_limit": false,
+      "latency_s": 15.473,
+      "model_calls": 6,
+      "warned": true,
+      "total_input_tokens": 4304,
+      "total_cache_read_tokens": 1344,
+      "total_output_tokens": 549,
+      "overall_cache_hit_rate": 0.3123,
+      "effective_cost_cny": 0.003681
+    }
+  },
+  "b2_iterative_debug_fp_guard": {
+    "case_id": "live_b2_iterative_debug_fp_guard",
+    "tests_passed": true,
+    "tool_executions": 6,
+    "stop_reason": null,
+    "hard_stopped": false,
+    "false_positive": false,
+    "latency_s": 14.774,
+    "model_calls": 7,
+    "warned": false,
+    "total_input_tokens": 6851,
+    "total_cache_read_tokens": 1664,
+    "total_output_tokens": 452,
+    "overall_cache_hit_rate": 0.2429,
+    "effective_cost_cny": 0.00532
+  },
+  "b3_cross_subagent_cache": {
+    "b3_cache_disabled": {
+      "arm": "b3_cache_disabled",
+      "cache_enabled": false,
+      "total_tool_calls": 7,
+      "backend_executions": 7,
+      "cache_hits": 0,
+      "cache_hit_rate": 0.0,
+      "stale_reads": 0,
+      "post_write_fresh_verified": true,
+      "latency_s": 10.749,
+      "model_calls": 10,
+      "warned": false,
+      "total_input_tokens": 4383,
+      "total_cache_read_tokens": 1216,
+      "total_output_tokens": 280,
+      "overall_cache_hit_rate": 0.2774,
+      "effective_cost_cny": 0.003288
+    },
+    "b3_cache_enabled": {
+      "arm": "b3_cache_enabled",
+      "cache_enabled": true,
+      "total_tool_calls": 7,
+      "backend_executions": 4,
+      "cache_hits": 3,
+      "cache_hit_rate": 0.4286,
+      "stale_reads": 0,
+      "post_write_fresh_verified": true,
+      "latency_s": 11.202,
+      "model_calls": 10,
+      "warned": false,
+      "total_input_tokens": 4383,
+      "total_cache_read_tokens": 2304,
+      "total_output_tokens": 280,
+      "overall_cache_hit_rate": 0.5257,
+      "effective_cost_cny": 0.002592
+    }
+  }
+}

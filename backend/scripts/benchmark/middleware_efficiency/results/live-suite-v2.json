@@ -1,0 +1,274 @@
+{
+  "model": "qwen-plus",
+  "mode": "live_real_agent_v2",
+  "pricing": {
+    "currency": "CNY",
+    "input_per_million": 0.8,
+    "input_cache_hit_per_million": 0.16,
+    "output_per_million": 2.0
+  },
+  "total_experiment_cost_cny": 0.10739,
+  "tasks": {
+    "t1_b1_real_codebase_audit": {
+      "task_id": "t1_b1_real_codebase_audit",
+      "vanilla": {
+        "arm": "vanilla",
+        "completed": true,
+        "epochs_executed": 0,
+        "observed_p_hit": null,
+        "effective_alpha": null,
+        "latency_s": 12.209,
+        "model_calls": 11,
+        "total_input_tokens": 39991,
+        "total_cache_read_tokens": 8960,
+        "total_output_tokens": 354,
+        "overall_cache_hit_rate": 0.2241,
+        "cache_bust_count": 2,
+        "bust_causes": {
+          "provider_replica_miss": 2
+        },
+        "effective_cost_cny": 0.026966,
+        "prefix_events_count": 11
+      },
+      "cache_aware_adaptive": {
+        "arm": "cache_aware_adaptive",
+        "completed": true,
+        "epochs_executed": 1,
+        "observed_p_hit": 0.5898,
+        "effective_alpha": 0.5282,
+        "latency_s": 11.859,
+        "model_calls": 11,
+        "total_input_tokens": 29262,
+        "total_cache_read_tokens": 12160,
+        "total_output_tokens": 362,
+        "overall_cache_hit_rate": 0.4156,
+        "cache_bust_count": 0,
+        "bust_causes": {},
+        "effective_cost_cny": 0.016351,
+        "prefix_events_count": 11
+      }
+    },
+    "t2_b1_live_prefix_diff_attribution": {
+      "task_id": "t2_b1_live_prefix_diff_attribution",
+      "epochs_executed": 1,
+      "observed_causes": [
+        "tool_transform:CacheAwareContextMiddleware:cache_aware_epoch_compacted"
+      ],
+      "transform_attribution_observed": true,
+      "latency_s": 3.322,
+      "model_calls": 5,
+      "total_input_tokens": 8074,
+      "total_cache_read_tokens": 0,
+      "total_output_tokens": 79,
+      "overall_cache_hit_rate": 0.0,
+      "cache_bust_count": 0,
+      "bust_causes": {},
+      "effective_cost_cny": 0.006617,
+      "prefix_events_count": 5
+    },
+    "t3_b2_sdk_stagnation_trap": {
+      "task_id": "t3_b2_sdk_stagnation_trap",
+      "baseline_b2": {
+        "arm": "baseline_b2",
+        "tool_executions": 10,
+        "warned": false,
+        "hard_stopped": false,
+        "stop_reason": null,
+        "hit_recursion_limit": false,
+        "latency_s": 26.132,
+        "model_calls": 11,
+        "total_input_tokens": 11822,
+        "total_cache_read_tokens": 3520,
+        "total_output_tokens": 1049,
+        "overall_cache_hit_rate": 0.2977,
+        "cache_bust_count": 0,
+        "bust_causes": {},
+        "effective_cost_cny": 0.009303,
+        "prefix_events_count": 11
+      },
+      "upgraded_b2": {
+        "arm": "upgraded_b2",
+        "tool_executions": 5,
+        "warned": true,
+        "hard_stopped": false,
+        "stop_reason": null,
+        "hit_recursion_limit": false,
+        "latency_s": 16.359,
+        "model_calls": 6,
+        "total_input_tokens": 4248,
+        "total_cache_read_tokens": 1024,
+        "total_output_tokens": 669,
+        "overall_cache_hit_rate": 0.2411,
+        "cache_bust_count": 0,
+        "bust_causes": {},
+        "effective_cost_cny": 0.004081,
+        "prefix_events_count": 6
+      }
+    },
+    "t4_b2_pingpong_edit_test_trap": {
+      "task_id": "t4_b2_pingpong_edit_test_trap",
+      "baseline_b2": {
+        "arm": "baseline_b2",
+        "tool_executions": 11,
+        "warned": false,
+        "hard_stopped": false,
+        "stop_reason": null,
+        "hit_recursion_limit": true,
+        "latency_s": 29.789,
+        "model_calls": 12,
+        "total_input_tokens": 15429,
+        "total_cache_read_tokens": 4928,
+        "total_output_tokens": 1200,
+        "overall_cache_hit_rate": 0.3194,
+        "cache_bust_count": 1,
+        "bust_causes": {
+          "provider_replica_miss": 1
+        },
+        "effective_cost_cny": 0.011589,
+        "prefix_events_count": 12
+      },
+      "upgraded_b2": {
+        "arm": "upgraded_b2",
+        "tool_executions": 3,
+        "warned": true,
+        "hard_stopped": false,
+        "stop_reason": null,
+        "hit_recursion_limit": false,
+        "latency_s": 11.511,
+        "model_calls": 4,
+        "total_input_tokens": 2701,
+        "total_cache_read_tokens": 1216,
+        "total_output_tokens": 461,
+        "overall_cache_hit_rate": 0.4502,
+        "cache_bust_count": 1,
+        "bust_causes": {
+          "provider_replica_miss": 1
+        },
+        "effective_cost_cny": 0.002305,
+        "prefix_events_count": 4
+      }
+    },
+    "t5_b2_two_bug_iterative_debug_fp_guard": {
+      "task_id": "t5_b2_two_bug_iterative_debug_fp_guard",
+      "tests_passed": true,
+      "tool_executions": 7,
+      "false_positive": false,
+      "latency_s": 25.449,
+      "model_calls": 8,
+      "total_input_tokens": 9690,
+      "total_cache_read_tokens": 3072,
+      "total_output_tokens": 1043,
+      "overall_cache_hit_rate": 0.317,
+      "cache_bust_count": 1,
+      "bust_causes": {
+        "provider_replica_miss": 1
+      },
+      "effective_cost_cny": 0.007872,
+      "prefix_events_count": 8
+    },
+    "t6_b3_cross_subagent_and_write_invalidation": {
+      "task_id": "t6_b3_cross_subagent_and_write_invalidation",
+      "b3_disabled": {
+        "arm": "b3_disabled",
+        "total_tool_calls": 7,
+        "backend_executions": 7,
+        "cache_hits": 0,
+        "cache_hit_rate": 0.0,
+        "stale_reads": 0,
+        "post_write_fresh": true,
+        "vcr_entries_recorded": 0,
+        "latency_s": 8.656,
+        "model_calls": 10,
+        "total_input_tokens": 4007,
+        "total_cache_read_tokens": 1280,
+        "total_output_tokens": 265,
+        "overall_cache_hit_rate": 0.3194,
+        "cache_bust_count": 0,
+        "bust_causes": {},
+        "effective_cost_cny": 0.002916,
+        "prefix_events_count": 10
+      },
+      "b3_enabled": {
+        "arm": "b3_enabled",
+        "total_tool_calls": 7,
+        "backend_executions": 4,
+        "cache_hits": 3,
+        "cache_hit_rate": 0.4286,
+        "stale_reads": 0,
+        "post_write_fresh": true,
+        "vcr_entries_recorded": 2,
+        "latency_s": 8.494,
+        "model_calls": 10,
+        "total_input_tokens": 4007,
+        "total_cache_read_tokens": 2304,
+        "total_output_tokens": 258,
+        "overall_cache_hit_rate": 0.575,
+        "cache_bust_count": 0,
+        "bust_causes": {},
+        "effective_cost_cny": 0.002247,
+        "prefix_events_count": 10
+      }
+    },
+    "t7_b3_bash_workspace_invalidation": {
+      "task_id": "t7_b3_bash_workspace_invalidation",
+      "backend_executions": 3,
+      "cache_hits": 1,
+      "invalidations": 2,
+      "post_bash_fresh_v2": true,
+      "stale_reads": 0,
+      "latency_s": 5.476,
+      "model_calls": 8,
+      "total_input_tokens": 2784,
+      "total_cache_read_tokens": 576,
+      "total_output_tokens": 133,
+      "overall_cache_hit_rate": 0.2069,
+      "cache_bust_count": 0,
+      "bust_causes": {},
+      "effective_cost_cny": 0.002125,
+      "prefix_events_count": 8
+    },
+    "t8_combined_e2e_vanilla_vs_full_module_b": {
+      "task_id": "t8_combined_e2e_vanilla_vs_full_module_b",
+      "vanilla": {
+        "arm": "vanilla",
+        "total_tool_calls": 8,
+        "backend_executions": 8,
+        "cache_hits": 0,
+        "fetch_stop_reason": null,
+        "fetch_hit_recursion_limit": false,
+        "latency_s": 30.721,
+        "model_calls": 9,
+        "total_input_tokens": 7603,
+        "total_cache_read_tokens": 1536,
+        "total_output_tokens": 1278,
+        "overall_cache_hit_rate": 0.202,
+        "cache_bust_count": 1,
+        "bust_causes": {
+          "provider_replica_miss": 1
+        },
+        "effective_cost_cny": 0.007655,
+        "prefix_events_count": 9
+      },
+      "full_module_b": {
+        "arm": "full_module_b",
+        "total_tool_calls": 7,
+        "backend_executions": 5,
+        "cache_hits": 2,
+        "fetch_stop_reason": null,
+        "fetch_hit_recursion_limit": false,
+        "latency_s": 31.87,
+        "model_calls": 8,
+        "total_input_tokens": 7098,
+        "total_cache_read_tokens": 1536,
+        "total_output_tokens": 1334,
+        "overall_cache_hit_rate": 0.2164,
+        "cache_bust_count": 1,
+        "bust_causes": {
+          "provider_replica_miss": 1
+        },
+        "effective_cost_cny": 0.007363,
+        "prefix_events_count": 8
+      }
+    }
+  }
+}

@@ -1,0 +1,378 @@
+{
+  "model": "qwen-plus",
+  "turns_per_arm": 10,
+  "pricing": {
+    "currency": "CNY",
+    "input_per_million": 0.8,
+    "input_cache_hit_per_million": 0.16,
+    "output_per_million": 2.0
+  },
+  "summary": {
+    "vanilla_baseline": {
+      "total_input_tokens": 147556,
+      "total_cache_read_tokens": 50048,
+      "overall_cache_hit_rate": 0.3392,
+      "total_effective_cost_cny": 0.086274,
+      "total_latency_s": 28.01,
+      "epochs_executed": 0
+    },
+    "naive_per_turn_prune": {
+      "total_input_tokens": 67777,
+      "total_cache_read_tokens": 12928,
+      "overall_cache_hit_rate": 0.1907,
+      "total_effective_cost_cny": 0.046244,
+      "total_latency_s": 19.774,
+      "epochs_executed": 0
+    },
+    "cache_aware_epoch": {
+      "total_input_tokens": 100246,
+      "total_cache_read_tokens": 28480,
+      "overall_cache_hit_rate": 0.2841,
+      "total_effective_cost_cny": 0.062293,
+      "total_latency_s": 24.271,
+      "epochs_executed": 1
+    }
+  },
+  "total_experiment_cost_cny": 0.194811,
+  "arms": {
+    "vanilla_baseline": {
+      "arm": "vanilla_baseline",
+      "turns": 10,
+      "total_input_tokens": 147556,
+      "total_cache_read_tokens": 50048,
+      "overall_cache_hit_rate": 0.3392,
+      "total_output_tokens": 130,
+      "total_effective_cost_cny": 0.086274,
+      "total_latency_s": 28.01,
+      "epochs_executed": 0,
+      "per_turn": [
+        {
+          "turn": 1,
+          "latency_s": 1.681,
+          "input_tokens": 4488,
+          "cache_read": 0,
+          "cache_miss": 4488,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.003616
+        },
+        {
+          "turn": 2,
+          "latency_s": 1.169,
+          "input_tokens": 7411,
+          "cache_read": 0,
+          "cache_miss": 7411,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.005955
+        },
+        {
+          "turn": 3,
+          "latency_s": 1.703,
+          "input_tokens": 10334,
+          "cache_read": 0,
+          "cache_miss": 10334,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.008293
+        },
+        {
+          "turn": 4,
+          "latency_s": 2.48,
+          "input_tokens": 13257,
+          "cache_read": 0,
+          "cache_miss": 13257,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.010632
+        },
+        {
+          "turn": 5,
+          "latency_s": 3.635,
+          "input_tokens": 16180,
+          "cache_read": 0,
+          "cache_miss": 16180,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.01297
+        },
+        {
+          "turn": 6,
+          "latency_s": 3.394,
+          "input_tokens": 19103,
+          "cache_read": 0,
+          "cache_miss": 19103,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.015308
+        },
+        {
+          "turn": 7,
+          "latency_s": 2.615,
+          "input_tokens": 19140,
+          "cache_read": 13248,
+          "cache_miss": 5892,
+          "cache_hit_rate": 0.6922,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.006859
+        },
+        {
+          "turn": 8,
+          "latency_s": 2.744,
+          "input_tokens": 19177,
+          "cache_read": 7296,
+          "cache_miss": 11881,
+          "cache_hit_rate": 0.3805,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.010698
+        },
+        {
+          "turn": 9,
+          "latency_s": 4.683,
+          "input_tokens": 19214,
+          "cache_read": 10304,
+          "cache_miss": 8910,
+          "cache_hit_rate": 0.5363,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.008803
+        },
+        {
+          "turn": 10,
+          "latency_s": 3.906,
+          "input_tokens": 19252,
+          "cache_read": 19200,
+          "cache_miss": 52,
+          "cache_hit_rate": 0.9973,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.00314
+        }
+      ]
+    },
+    "naive_per_turn_prune": {
+      "arm": "naive_per_turn_prune",
+      "turns": 10,
+      "total_input_tokens": 67777,
+      "total_cache_read_tokens": 12928,
+      "overall_cache_hit_rate": 0.1907,
+      "total_output_tokens": 148,
+      "total_effective_cost_cny": 0.046244,
+      "total_latency_s": 19.774,
+      "epochs_executed": 0,
+      "per_turn": [
+        {
+          "turn": 1,
+          "latency_s": 1.497,
+          "input_tokens": 4490,
+          "cache_read": 0,
+          "cache_miss": 4490,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.003622
+        },
+        {
+          "turn": 2,
+          "latency_s": 1.572,
+          "input_tokens": 7415,
+          "cache_read": 0,
+          "cache_miss": 7415,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.005962
+        },
+        {
+          "turn": 3,
+          "latency_s": 1.732,
+          "input_tokens": 7679,
+          "cache_read": 0,
+          "cache_miss": 7679,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.006173
+        },
+        {
+          "turn": 4,
+          "latency_s": 2.151,
+          "input_tokens": 7941,
+          "cache_read": 0,
+          "cache_miss": 7941,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.006383
+        },
+        {
+          "turn": 5,
+          "latency_s": 1.984,
+          "input_tokens": 8203,
+          "cache_read": 0,
+          "cache_miss": 8203,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.006592
+        },
+        {
+          "turn": 6,
+          "latency_s": 2.069,
+          "input_tokens": 8465,
+          "cache_read": 0,
+          "cache_miss": 8465,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.006802
+        },
+        {
+          "turn": 7,
+          "latency_s": 2.225,
+          "input_tokens": 8504,
+          "cache_read": 8448,
+          "cache_miss": 56,
+          "cache_hit_rate": 0.9934,
+          "output_tokens": 12,
+          "effective_cost_cny": 0.00142
+        },
+        {
+          "turn": 8,
+          "latency_s": 2.78,
+          "input_tokens": 5877,
+          "cache_read": 0,
+          "cache_miss": 5877,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.004728
+        },
+        {
+          "turn": 9,
+          "latency_s": 2.314,
+          "input_tokens": 5914,
+          "cache_read": 2112,
+          "cache_miss": 3802,
+          "cache_hit_rate": 0.3571,
+          "output_tokens": 13,
+          "effective_cost_cny": 0.003406
+        },
+        {
+          "turn": 10,
+          "latency_s": 1.45,
+          "input_tokens": 3289,
+          "cache_read": 2368,
+          "cache_miss": 921,
+          "cache_hit_rate": 0.72,
+          "output_tokens": 20,
+          "effective_cost_cny": 0.001156
+        }
+      ]
+    },
+    "cache_aware_epoch": {
+      "arm": "cache_aware_epoch",
+      "turns": 10,
+      "total_input_tokens": 100246,
+      "total_cache_read_tokens": 28480,
+      "overall_cache_hit_rate": 0.2841,
+      "total_output_tokens": 162,
+      "total_effective_cost_cny": 0.062293,
+      "total_latency_s": 24.271,
+      "epochs_executed": 1,
+      "per_turn": [
+        {
+          "turn": 1,
+          "latency_s": 1.544,
+          "input_tokens": 4488,
+          "cache_read": 0,
+          "cache_miss": 4488,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.003624
+        },
+        {
+          "turn": 2,
+          "latency_s": 1.796,
+          "input_tokens": 7415,
+          "cache_read": 4416,
+          "cache_miss": 2999,
+          "cache_hit_rate": 0.5955,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.00314
+        },
+        {
+          "turn": 3,
+          "latency_s": 2.508,
+          "input_tokens": 10342,
+          "cache_read": 0,
+          "cache_miss": 10342,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.008308
+        },
+        {
+          "turn": 4,
+          "latency_s": 2.761,
+          "input_tokens": 13269,
+          "cache_read": 0,
+          "cache_miss": 13269,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.010649
+        },
+        {
+          "turn": 5,
+          "latency_s": 1.944,
+          "input_tokens": 8283,
+          "cache_read": 0,
+          "cache_miss": 8283,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.00666
+        },
+        {
+          "turn": 6,
+          "latency_s": 3.019,
+          "input_tokens": 11210,
+          "cache_read": 0,
+          "cache_miss": 11210,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 17,
+          "effective_cost_cny": 0.009002
+        },
+        {
+          "turn": 7,
+          "latency_s": 2.253,
+          "input_tokens": 11251,
+          "cache_read": 1664,
+          "cache_miss": 9587,
+          "cache_hit_rate": 0.1479,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.007966
+        },
+        {
+          "turn": 8,
+          "latency_s": 3.564,
+          "input_tokens": 11290,
+          "cache_read": 11200,
+          "cache_miss": 90,
+          "cache_hit_rate": 0.992,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.001894
+        },
+        {
+          "turn": 9,
+          "latency_s": 1.975,
+          "input_tokens": 11329,
+          "cache_read": 11200,
+          "cache_miss": 129,
+          "cache_hit_rate": 0.9886,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.001925
+        },
+        {
+          "turn": 10,
+          "latency_s": 2.907,
+          "input_tokens": 11369,
+          "cache_read": 0,
+          "cache_miss": 11369,
+          "cache_hit_rate": 0.0,
+          "output_tokens": 15,
+          "effective_cost_cny": 0.009125
+        }
+      ]
+    }
+  }
+}
