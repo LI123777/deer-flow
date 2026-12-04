@@ -596,6 +596,12 @@ def _build_runtime_middlewares(
 
         tail.append(ToolProgressMiddleware.from_config(tool_progress_config))
 
+    tool_result_cache_config = getattr(app_config, "tool_result_cache", None)
+    if tool_result_cache_config is not None and tool_result_cache_config.enabled:
+        from deerflow.agents.middlewares.tool_result_cache_middleware import ToolResultCacheMiddleware
+
+        tail.append(ToolResultCacheMiddleware.from_config(tool_result_cache_config))
+
     tail.append(
         ToolErrorHandlingMiddleware(
             app_config=app_config,

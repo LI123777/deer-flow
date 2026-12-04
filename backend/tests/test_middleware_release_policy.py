@@ -232,6 +232,12 @@ def _make_subagent_date_context_middleware():
     return SubagentDateContextMiddleware()
 
 
+def _make_tool_result_cache_middleware():
+    from deerflow.agents.middlewares.tool_result_cache_middleware import ToolResultCacheMiddleware
+
+    return ToolResultCacheMiddleware()
+
+
 # Single source of truth for "which middlewares declare a release policy" so
 # the existence check and the construct-call-hash check below can never drift
 # apart into two separately-maintained middleware lists. Every entry here is
@@ -258,6 +264,7 @@ _MIDDLEWARE_DECLARATIONS = [
     ("deerflow.agents.middlewares.summarization_middleware", "DeerFlowSummarizationMiddleware", _make_summarization_middleware),
     ("deerflow.agents.middlewares.durable_context_middleware", "DurableContextMiddleware", _make_durable_context_middleware),
     ("deerflow.agents.middlewares.tool_output_budget_middleware", "ToolOutputBudgetMiddleware", _make_tool_output_budget_middleware),
+    ("deerflow.agents.middlewares.tool_result_cache_middleware", "ToolResultCacheMiddleware", _make_tool_result_cache_middleware),
     ("deerflow.agents.middlewares.skill_activation_middleware", "SkillActivationMiddleware", _make_skill_activation_middleware),
     ("deerflow.agents.middlewares.system_message_coalescing_middleware", "SystemMessageCoalescingMiddleware", _make_system_message_coalescing_middleware),
     # The date middlewares declare the effective timezone the injected
