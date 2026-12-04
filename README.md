@@ -1,9 +1,9 @@
 # DeerFlow 2.0 — Runtime Context Governance & Reliability Middleware Suite (`feat/middleware-efficiency`)
 
-[![Upstream PR #8945](https://img.shields.io/badge/Upstream_PR-bytedance%2Fdeer--flow%238945-2ea44f?logo=github)](https://github.com/bytedance/deer-flow/pull/8945)
 [![Module B Tests](https://img.shields.io/badge/Module_B_Tests-352_passed-brightgreen)](backend/scripts/benchmark/middleware_efficiency/README.md)
-[![PR #8945 Regression](https://img.shields.io/badge/PR_%238945_Regression-1957_passed-brightgreen)](https://github.com/bytedance/deer-flow/pull/8945)
+[![Upstream Regression](https://img.shields.io/badge/Turn--1_Fix_Regression-1957_passed-brightgreen)](docs/portfolio_showcase.md)
 [![Live Validated](https://img.shields.io/badge/Live_API-DashScope_qwen--plus-0969da)](backend/scripts/benchmark/middleware_efficiency/results/live-suite-v2.md)
+[![Extension API](https://img.shields.io/badge/Extension--First-deerflow--extension--api-8250df)](examples/deerflow-extension-cache-aware-context/README.md)
 
 > **Engineering Fork Highlights (`LI123777/deer-flow`, based on `bytedance/deer-flow` 2.0):**  
 > Deep runtime middleware upgrades targeting **KV prompt-cache economics**, **multi-turn stagnation interception**, and **concurrent cross-subagent tool caching** — verified across deterministic offline benchmarks and live `qwen-plus` multi-step agent runs.  
@@ -11,7 +11,7 @@
 
 | Module / Upgrade | Key Engineering Contribution | Verified Impact (Offline & Live `qwen-plus`) |
 | --- | --- | --- |
-| **Upstream Fix ([PR #8945](https://github.com/bytedance/deer-flow/pull/8945))** | Fixed Turn-2 `SystemMessage` mutation in `ToolErrorHandlingMiddleware` that busted Turn-1 KV prefix cache on every tool-using run. | Turn-2 cache busts `4 -> 0`, `-3.2%` cost; verified **0 regressions across 1,957 related upstream tests**. |
+| **Upstream Bug Fix (`ToolErrorHandlingMiddleware`)** | Fixed Turn-2 `SystemMessage` mutation in `ToolErrorHandlingMiddleware` that busted Turn-1 KV prefix cache on every tool-using run. | Turn-2 cache busts `4 -> 0`, `-3.2%` cost; verified **0 regressions across 1,957 related upstream tests**. |
 | **Module B1: Prompt-Cache Governance (Extension-First)** | Standalone `deerflow-extension-api` plugin (`cache-aware-context`) with ROI-amortized epoch compaction + adaptive runtime $p_{\text{hit}}$ + `TokenUsageMiddleware` prefix-diff bust attribution (`tool_transform` vs `provider_replica_miss`). | Offline 12-40 turns: **-14.4% cost (DeepSeek) / -27.0% (Qwen)** vs vanilla (**-29.9%** vs naive, **-45.6%** tokens). Live `qwen-plus` 5-file audit: **-39.4% cost**, **99.2%** post-epoch hit rate. |
 | **Module B2: Stagnation Detection v2** | Upgraded `LoopDetectionMiddleware` with edit-boundary error-class progress, period-2/3 ping-pong cycle detection, and Layer 1.5c divergent-command identical-error stagnation. | Offline recall **`66.7% -> 100%`**, FP **`25% -> 0%`**. Live `qwen-plus` traps: **-50.0% to -72.7% tool execs**, **-56.1% to -80.1% cost**, **0 FP** on real 2-bug iterative debugging. |
 | **Module B3: Concurrent Tool Result Cache + VCR** | Opt-in thread-scoped cross-subagent `ToolResultCacheMiddleware` with URL/query/path normalization, **pre+post in-flight write barrier** (preventing parallel `[str_replace, read_file]` races), and zero-I/O-hot-path VCR `record/replay`. | Cross-subagent redundant reads **100% deduplicated** (**-42.9%** backend execs), **`0` stale reads** after live `str_replace` & `bash`. |
