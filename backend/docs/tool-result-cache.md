@@ -69,10 +69,27 @@ Two epoch counters and an in-flight write barrier, one per thread:
 A hit also records `append_tool_transform(..., "cached_result")`, so the
 transform trail and the UI can tell a served-from-cache result from a fresh one.
 
+## Concurrent Singleflight Coalescing
+
+When multiple parallel tool calls or subagents on the same `thread_id` issue
+the exact same (or normalized-equivalent) read-only call at the same instant
+before the cache is populated:
+
+- Synchronous callers (`wrap_tool_call`) coordinate on a per-`(thread_id, key)`
+  `threading.Event`; async callers (`awrap_tool_call`) coordinate on an
+  event-loop-scoped `asyncio.Future` awaited via `asyncio.shield`.
+- Only the leader executes the backend handler; waiters receive a deep copy
+  stamped with `append_tool_transform(..., "singleflight_coalesced")` and
+  increment `ToolCacheStats.coalesced_hits`.
+- Safety invariants: singleflight is bypassed whenever a conflicting write
+  barrier is active, aborts sharing automatically if an epoch advances
+  mid-flight (waiters re-execute cleanly against the fresh post-write state),
+  and never shares leader errors or exceptions with waiters.
+
 ## Observability
 
-`ToolCacheStats` exposes lookups, hits, bypasses, invalidations and a hit rate,
-available per thread or in aggregate. The offline benchmark in
+`ToolCacheStats` exposes lookups, hits, coalesced hits, bypasses, invalidations
+and a hit rate, available per thread or in aggregate. The offline benchmark in
 `backend/scripts/benchmark/middleware_efficiency/` reports the same numbers
 across the six B3 scenarios, including the write-invalidation and
 error-bypass cases where a 0% hit rate is the correct result.

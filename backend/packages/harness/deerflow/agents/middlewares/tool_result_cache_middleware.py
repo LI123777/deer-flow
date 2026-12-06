@@ -12,14 +12,19 @@ Design invariants (matching ``agents/middlewares/AGENTS.md``):
 - Strict write invalidation: ``write_file`` / ``str_replace`` bump the target
   path's generation counter and the thread's workspace epoch; ``bash`` /
   ``bash_tool`` conservatively invalidate all file-read caches for the thread.
+- Concurrent singleflight coalescing: simultaneous identical read-only calls on
+  the same ``thread_id`` share one in-flight execution (sync ``threading.Event``
+  and async ``asyncio.Future``) while automatically bypassing coalescing whenever
+  a conflicting write barrier is active or an epoch advances mid-flight.
 - Zero blocking I/O: purely in-memory, thread-safe with bounded LRU maps.
 - Stamped transforms: cache hits copy the stored ``ToolMessage`` with the
-  caller's ``tool_call_id`` and record a ``cached_result`` transform entry via
-  ``append_tool_transform``.
+  caller's ``tool_call_id`` and record a ``cached_result`` (or
+  ``singleflight_coalesced``) transform entry via ``append_tool_transform``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -63,6 +68,7 @@ class ToolCacheStats:
     misses: int
     invalidations: int
     bypasses: int
+    coalesced_hits: int = 0
 
     @property
     def total_lookups(self) -> int:
@@ -97,6 +103,7 @@ class _ThreadCacheBucket:
         "misses",
         "invalidations",
         "bypasses",
+        "coalesced_hits",
     )
 
     def __init__(self) -> None:
@@ -109,6 +116,35 @@ class _ThreadCacheBucket:
         self.misses: int = 0
         self.invalidations: int = 0
         self.bypasses: int = 0
+        self.coalesced_hits: int = 0
+
+
+@dataclass(slots=True)
+class _SyncFlight:
+    """In-flight singleflight coordinator for concurrent synchronous callers."""
+
+    event: threading.Event
+    bucket: _ThreadCacheBucket
+    kind: str
+    target_path: str | None
+    file_epoch: int
+    workspace_epoch: int
+    entry: _CacheEntry | None = None
+    aborted: bool = False
+
+
+@dataclass(slots=True)
+class _AsyncFlight:
+    """In-flight singleflight coordinator for concurrent async callers on one loop."""
+
+    future: asyncio.Future[None]
+    bucket: _ThreadCacheBucket
+    kind: str
+    target_path: str | None
+    file_epoch: int
+    workspace_epoch: int
+    entry: _CacheEntry | None = None
+    aborted: bool = False
 
 
 def _normalize_url(raw_url: str) -> str:
@@ -220,6 +256,8 @@ class ToolResultCacheStore:
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
         self._buckets: OrderedDict[str, _ThreadCacheBucket] = OrderedDict()
+        self._sync_flights: dict[tuple[str, str], _SyncFlight] = {}
+        self._async_flights: dict[tuple[int, str, str], _AsyncFlight] = {}
 
     def _bucket_locked(self, thread_id: str) -> _ThreadCacheBucket:
         bucket = self._buckets.get(thread_id)
@@ -232,6 +270,39 @@ class ToolResultCacheStore:
             self._buckets.popitem(last=False)
         return bucket
 
+    def _lookup_entry_locked(
+        self,
+        bucket: _ThreadCacheBucket,
+        key: str,
+        *,
+        kind: str,
+        target_path: str | None,
+        now: float,
+    ) -> _CacheEntry | None:
+        if kind in {"file", "scan"} and self._has_conflicting_write_locked(bucket, kind=kind, target_path=target_path):
+            return None
+
+        entry = bucket.entries.get(key)
+        if entry is None:
+            return None
+
+        if entry.ttl_seconds is not None and (now - entry.created_at) > entry.ttl_seconds:
+            bucket.entries.pop(key, None)
+            return None
+
+        if kind == "file":
+            current_file_epoch = bucket.file_epochs.get(target_path or "", 0)
+            if entry.file_epoch != current_file_epoch or entry.workspace_epoch != bucket.workspace_epoch:
+                bucket.entries.pop(key, None)
+                return None
+        elif kind == "scan":
+            if entry.workspace_epoch != bucket.workspace_epoch:
+                bucket.entries.pop(key, None)
+                return None
+
+        bucket.entries.move_to_end(key)
+        return entry
+
     def get(
         self,
         thread_id: str,
@@ -243,39 +314,164 @@ class ToolResultCacheStore:
         now = self._clock()
         with self._lock:
             bucket = self._bucket_locked(thread_id)
-
-            # Never serve cached file/scan results while a mutating tool is in flight.
-            if kind in {"file", "scan"} and self._has_conflicting_write_locked(bucket, kind=kind, target_path=target_path):
-                bucket.misses += 1
-                return None
-
-            entry = bucket.entries.get(key)
+            entry = self._lookup_entry_locked(bucket, key, kind=kind, target_path=target_path, now=now)
             if entry is None:
                 bucket.misses += 1
                 return None
-
-            # TTL check for web entries
-            if entry.ttl_seconds is not None and (now - entry.created_at) > entry.ttl_seconds:
-                bucket.entries.pop(key, None)
-                bucket.misses += 1
-                return None
-
-            # Epoch freshness checks for file / workspace scan entries
-            if kind == "file":
-                current_file_epoch = bucket.file_epochs.get(target_path or "", 0)
-                if entry.file_epoch != current_file_epoch or entry.workspace_epoch != bucket.workspace_epoch:
-                    bucket.entries.pop(key, None)
-                    bucket.misses += 1
-                    return None
-            elif kind == "scan":
-                if entry.workspace_epoch != bucket.workspace_epoch:
-                    bucket.entries.pop(key, None)
-                    bucket.misses += 1
-                    return None
-
-            bucket.entries.move_to_end(key)
             bucket.hits += 1
             return entry
+
+    def _is_flight_fresh_locked(self, bucket: _ThreadCacheBucket, flight: _SyncFlight | _AsyncFlight) -> bool:
+        if flight.bucket is not bucket or flight.aborted:
+            return False
+        if flight.kind in {"file", "scan"}:
+            if self._has_conflicting_write_locked(bucket, kind=flight.kind, target_path=flight.target_path):
+                return False
+            if flight.kind == "file":
+                if bucket.file_epochs.get(flight.target_path or "", 0) != flight.file_epoch or bucket.workspace_epoch != flight.workspace_epoch:
+                    return False
+            elif flight.kind == "scan":
+                if bucket.workspace_epoch != flight.workspace_epoch:
+                    return False
+        return True
+
+    def acquire_sync_flight(
+        self,
+        thread_id: str,
+        key: str,
+        *,
+        kind: str,
+        target_path: str | None,
+    ) -> tuple[str, _CacheEntry | None, _SyncFlight | None]:
+        """Atomically check cache or join/start a synchronous singleflight slot."""
+        now = self._clock()
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            entry = self._lookup_entry_locked(bucket, key, kind=kind, target_path=target_path, now=now)
+            if entry is not None:
+                bucket.hits += 1
+                return "hit", entry, None
+
+            if kind in {"file", "scan"} and self._has_conflicting_write_locked(bucket, kind=kind, target_path=target_path):
+                bucket.misses += 1
+                return "bypass", None, None
+
+            flight_key = (thread_id, key)
+            existing = self._sync_flights.get(flight_key)
+            if existing is not None:
+                return "wait", None, existing
+
+            flight = _SyncFlight(
+                event=threading.Event(),
+                bucket=bucket,
+                kind=kind,
+                target_path=target_path,
+                file_epoch=bucket.file_epochs.get(target_path or "", 0),
+                workspace_epoch=bucket.workspace_epoch,
+            )
+            self._sync_flights[flight_key] = flight
+            bucket.misses += 1
+            return "leader", None, flight
+
+    def complete_sync_flight(
+        self,
+        thread_id: str,
+        key: str,
+        flight: _SyncFlight,
+        *,
+        entry: _CacheEntry | None,
+    ) -> None:
+        """Publish leader outcome to waiters and release the synchronous flight slot."""
+        with self._lock:
+            flight_key = (thread_id, key)
+            if self._sync_flights.get(flight_key) is flight:
+                self._sync_flights.pop(flight_key, None)
+            bucket = self._buckets.get(thread_id)
+            if entry is not None and bucket is not None and self._is_flight_fresh_locked(bucket, flight):
+                flight.entry = entry
+            else:
+                flight.entry = None
+                flight.aborted = True
+            flight.event.set()
+
+    def acquire_async_flight(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        thread_id: str,
+        key: str,
+        *,
+        kind: str,
+        target_path: str | None,
+    ) -> tuple[str, _CacheEntry | None, _AsyncFlight | None]:
+        """Atomically check cache or join/start an event-loop-scoped async singleflight slot."""
+        now = self._clock()
+        loop_id = id(loop)
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            entry = self._lookup_entry_locked(bucket, key, kind=kind, target_path=target_path, now=now)
+            if entry is not None:
+                bucket.hits += 1
+                return "hit", entry, None
+
+            if kind in {"file", "scan"} and self._has_conflicting_write_locked(bucket, kind=kind, target_path=target_path):
+                bucket.misses += 1
+                return "bypass", None, None
+
+            flight_key = (loop_id, thread_id, key)
+            existing = self._async_flights.get(flight_key)
+            if existing is not None:
+                return "wait", None, existing
+
+            flight = _AsyncFlight(
+                future=loop.create_future(),
+                bucket=bucket,
+                kind=kind,
+                target_path=target_path,
+                file_epoch=bucket.file_epochs.get(target_path or "", 0),
+                workspace_epoch=bucket.workspace_epoch,
+            )
+            self._async_flights[flight_key] = flight
+            bucket.misses += 1
+            return "leader", None, flight
+
+    def complete_async_flight(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        thread_id: str,
+        key: str,
+        flight: _AsyncFlight,
+        *,
+        entry: _CacheEntry | None,
+    ) -> None:
+        """Publish leader outcome to async waiters and resolve the shared future."""
+        with self._lock:
+            flight_key = (id(loop), thread_id, key)
+            if self._async_flights.get(flight_key) is flight:
+                self._async_flights.pop(flight_key, None)
+            bucket = self._buckets.get(thread_id)
+            if entry is not None and bucket is not None and self._is_flight_fresh_locked(bucket, flight):
+                flight.entry = entry
+            else:
+                flight.entry = None
+                flight.aborted = True
+            future = flight.future
+        if not future.done():
+            future.set_result(None)
+
+    def consume_flight_result(
+        self,
+        thread_id: str,
+        flight: _SyncFlight | _AsyncFlight,
+    ) -> _CacheEntry | None:
+        """Validate and consume a finished singleflight leader's entry for a waiter."""
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            if flight.entry is not None and self._is_flight_fresh_locked(bucket, flight):
+                bucket.hits += 1
+                bucket.coalesced_hits += 1
+                return flight.entry
+            bucket.misses += 1
+            return None
 
     @staticmethod
     def _has_conflicting_write_locked(bucket: _ThreadCacheBucket, *, kind: str, target_path: str | None) -> bool:
@@ -302,21 +498,21 @@ class ToolResultCacheStore:
         target_path: str | None,
         captured_file_epoch: int,
         captured_workspace_epoch: int,
-    ) -> None:
+    ) -> _CacheEntry | None:
         now = self._clock()
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             # Reject stale writes if a concurrent mutation is in flight or happened while the tool ran.
             if kind in {"file", "scan"} and self._has_conflicting_write_locked(bucket, kind=kind, target_path=target_path):
-                return
+                return None
             if kind == "file":
                 if bucket.file_epochs.get(target_path or "", 0) != captured_file_epoch or bucket.workspace_epoch != captured_workspace_epoch:
-                    return
+                    return None
             elif kind == "scan":
                 if bucket.workspace_epoch != captured_workspace_epoch:
-                    return
+                    return None
 
-            bucket.entries[key] = _CacheEntry(
+            entry = _CacheEntry(
                 content=copy.deepcopy(content),
                 additional_kwargs=copy.deepcopy(additional_kwargs),
                 created_at=now,
@@ -326,9 +522,11 @@ class ToolResultCacheStore:
                 file_epoch=captured_file_epoch,
                 workspace_epoch=captured_workspace_epoch,
             )
+            bucket.entries[key] = entry
             bucket.entries.move_to_end(key)
             while len(bucket.entries) > self._max_entries:
                 bucket.entries.popitem(last=False)
+            return entry
 
     def snapshot_epochs(self, thread_id: str, target_path: str | None) -> tuple[int, int]:
         with self._lock:
@@ -408,13 +606,14 @@ class ToolResultCacheStore:
             if thread_id is not None:
                 bucket = self._buckets.get(thread_id)
                 if bucket is None:
-                    return ToolCacheStats(0, 0, 0, 0)
-                return ToolCacheStats(bucket.hits, bucket.misses, bucket.invalidations, bucket.bypasses)
+                    return ToolCacheStats(0, 0, 0, 0, 0)
+                return ToolCacheStats(bucket.hits, bucket.misses, bucket.invalidations, bucket.bypasses, bucket.coalesced_hits)
             return ToolCacheStats(
                 hits=sum(b.hits for b in self._buckets.values()),
                 misses=sum(b.misses for b in self._buckets.values()),
                 invalidations=sum(b.invalidations for b in self._buckets.values()),
                 bypasses=sum(b.bypasses for b in self._buckets.values()),
+                coalesced_hits=sum(b.coalesced_hits for b in self._buckets.values()),
             )
 
     def reset(self, thread_id: str | None = None) -> None:
@@ -567,9 +766,15 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
         return None
 
     @staticmethod
-    def _build_hit_message(entry: _CacheEntry, *, tool_name: str, tool_call_id: str) -> ToolMessage:
+    def _build_hit_message(
+        entry: _CacheEntry,
+        *,
+        tool_name: str,
+        tool_call_id: str,
+        transform_kind: str = "cached_result",
+    ) -> ToolMessage:
         kwargs = copy.deepcopy(entry.additional_kwargs)
-        append_tool_transform(kwargs, "cached_result", by="ToolResultCacheMiddleware")
+        append_tool_transform(kwargs, transform_kind, by="ToolResultCacheMiddleware")
         return ToolMessage(
             content=copy.deepcopy(entry.content),
             tool_call_id=tool_call_id,
@@ -626,14 +831,89 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
             self._store.record_bypass(thread_id)
             return handler(request)
 
-        cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)
-        if cached is not None:
+        if self._config.vcr_mode == "replay":
+            cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)
+            if cached is not None:
+                return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
+            replayed = self._lookup_vcr_replay(key, tool_name=tool_name, tool_call_id=tool_call_id)
+            if replayed is not None:
+                return replayed
+            file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
+            result = handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                self._store.put(
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+            return result
+
+        mode, cached, flight = self._store.acquire_sync_flight(thread_id, key, kind=kind, target_path=target_path)
+        if mode == "hit" and cached is not None:
             return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
 
-        replayed = self._lookup_vcr_replay(key, tool_name=tool_name, tool_call_id=tool_call_id)
-        if replayed is not None:
-            return replayed
+        if mode == "wait" and flight is not None:
+            flight.event.wait()
+            shared = self._store.consume_flight_result(thread_id, flight)
+            if shared is not None:
+                return self._build_hit_message(
+                    shared,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    transform_kind="singleflight_coalesced",
+                )
+            # Leader failed, returned non-cacheable output, or a concurrent write invalidated the flight.
+            file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
+            result = handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                self._store.put(
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+                self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
+            return result
 
+        if mode == "leader" and flight is not None:
+            stored_entry: _CacheEntry | None = None
+            try:
+                result = handler(request)
+                if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                    assert isinstance(result, ToolMessage)
+                    ttl = self._config.web_ttl_seconds if kind == "web" else None
+                    stored_entry = self._store.put(
+                        thread_id,
+                        key,
+                        content=result.content,
+                        additional_kwargs=dict(result.additional_kwargs or {}),
+                        ttl_seconds=ttl,
+                        kind=kind,
+                        target_path=target_path,
+                        captured_file_epoch=flight.file_epoch,
+                        captured_workspace_epoch=flight.workspace_epoch,
+                    )
+                    self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
+                return result
+            finally:
+                self._store.complete_sync_flight(thread_id, key, flight, entry=stored_entry)
+
+        # Write-barrier active bypass: run directly without populating stale cache or sharing flight.
         file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
         result = handler(request)
         if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
@@ -685,13 +965,87 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
             self._store.record_bypass(thread_id)
             return await handler(request)
 
-        cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)
-        if cached is not None:
+        if self._config.vcr_mode == "replay":
+            cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)
+            if cached is not None:
+                return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
+            replayed = self._lookup_vcr_replay(key, tool_name=tool_name, tool_call_id=tool_call_id)
+            if replayed is not None:
+                return replayed
+            file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
+            result = await handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                self._store.put(
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+            return result
+
+        loop = asyncio.get_running_loop()
+        mode, cached, flight = self._store.acquire_async_flight(loop, thread_id, key, kind=kind, target_path=target_path)
+        if mode == "hit" and cached is not None:
             return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
 
-        replayed = self._lookup_vcr_replay(key, tool_name=tool_name, tool_call_id=tool_call_id)
-        if replayed is not None:
-            return replayed
+        if mode == "wait" and flight is not None:
+            await asyncio.shield(flight.future)
+            shared = self._store.consume_flight_result(thread_id, flight)
+            if shared is not None:
+                return self._build_hit_message(
+                    shared,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    transform_kind="singleflight_coalesced",
+                )
+            file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
+            result = await handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                self._store.put(
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+                self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
+            return result
+
+        if mode == "leader" and flight is not None:
+            stored_entry: _CacheEntry | None = None
+            try:
+                result = await handler(request)
+                if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                    assert isinstance(result, ToolMessage)
+                    ttl = self._config.web_ttl_seconds if kind == "web" else None
+                    stored_entry = self._store.put(
+                        thread_id,
+                        key,
+                        content=result.content,
+                        additional_kwargs=dict(result.additional_kwargs or {}),
+                        ttl_seconds=ttl,
+                        kind=kind,
+                        target_path=target_path,
+                        captured_file_epoch=flight.file_epoch,
+                        captured_workspace_epoch=flight.workspace_epoch,
+                    )
+                    self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
+                return result
+            finally:
+                self._store.complete_async_flight(loop, thread_id, key, flight, entry=stored_entry)
 
         file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
         result = await handler(request)

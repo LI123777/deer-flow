@@ -271,8 +271,6 @@ def test_concurrent_write_in_flight_prevents_stale_cache_hit_and_stale_repopulat
 
 
 def test_vcr_record_flush_and_replay_zero_backend_executions(tmp_path):
-    from deerflow.agents.middlewares.tool_transform_meta import read_tool_transforms
-
     cassette = tmp_path / "b3_vcr_cassette.json"
     backend_calls = {"n": 0}
 
@@ -305,3 +303,174 @@ def test_vcr_record_flush_and_replay_zero_backend_executions(tmp_path):
     assert replayed.tool_call_id == "rep1"
     transforms = read_tool_transforms(replayed)
     assert any(t.get("kind") == "vcr_replay" and t.get("by") == "ToolResultCacheMiddleware" for t in transforms)
+
+
+def test_sync_singleflight_coalesces_concurrent_threads_and_isolates_threads():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    shared_store = ToolResultCacheStore()
+    mw = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True), store=shared_store)
+    leader_entered = threading.Event()
+    release_leader = threading.Event()
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    def slow_handler(req):
+        with calls_lock:
+            calls.append(req.tool_call["id"])
+        if req.runtime.context["thread_id"] == "thr-shared":
+            leader_entered.set()
+            assert release_leader.wait(timeout=5.0)
+        return ToolMessage(
+            content=f"fetched-by-{req.tool_call['id']}",
+            tool_call_id=req.tool_call["id"],
+            name="web_fetch",
+            status="success",
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f1 = pool.submit(mw.wrap_tool_call, _req("web_fetch", {"url": "https://example.com/spec?b=2&a=1"}, call_id="c1", thread_id="thr-shared"), slow_handler)
+        assert leader_entered.wait(timeout=5.0)
+        # Waiter on same thread with normalized-equivalent URL joins the in-flight leader
+        f2 = pool.submit(mw.wrap_tool_call, _req("web_fetch", {"url": "HTTPS://EXAMPLE.COM/spec/?a=1&b=2#top"}, call_id="c2", thread_id="thr-shared"), slow_handler)
+        # Call on a DIFFERENT thread must NOT coalesce with thr-shared
+        f_other = pool.submit(mw.wrap_tool_call, _req("web_fetch", {"url": "https://example.com/spec?a=1&b=2"}, call_id="c-other", thread_id="thr-other"), slow_handler)
+        other_res = f_other.result(timeout=5.0)
+        assert other_res.content == "fetched-by-c-other"
+
+        # Give waiter a moment to register on the flight before releasing leader
+        import time
+
+        deadline = time.monotonic() + 2.0
+        while not shared_store._sync_flights and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        release_leader.set()
+
+        r1 = f1.result(timeout=5.0)
+        r2 = f2.result(timeout=5.0)
+
+    assert r1.content == "fetched-by-c1"
+    assert r2.content == "fetched-by-c1"
+    assert r2.tool_call_id == "c2"
+    assert calls.count("c1") == 1
+    assert "c2" not in calls
+    transforms = read_tool_transforms(r2)
+    assert any(t.get("kind") == "singleflight_coalesced" and t.get("by") == "ToolResultCacheMiddleware" for t in transforms)
+    stats = mw.get_stats("thr-shared")
+    assert stats.misses == 1
+    assert stats.hits == 1
+    assert stats.coalesced_hits == 1
+
+
+@pytest.mark.asyncio
+async def test_async_singleflight_coalesces_concurrent_coroutines_with_unique_call_ids():
+    import asyncio
+
+    shared_store = ToolResultCacheStore()
+    lead_mw = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True), store=shared_store)
+    sub_mw = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True), store=shared_store)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    backend_calls = {"n": 0}
+
+    async def slow_async_handler(req):
+        backend_calls["n"] += 1
+        started.set()
+        await release.wait()
+        return ToolMessage(
+            content=f"async-doc-{backend_calls['n']}",
+            tool_call_id=req.tool_call["id"],
+            name="read_file",
+            status="success",
+        )
+
+    t1 = asyncio.create_task(lead_mw.awrap_tool_call(_req("read_file", {"path": "/w/shared.py"}, call_id="a1", thread_id="async-sf"), slow_async_handler))
+    await started.wait()
+    t2 = asyncio.create_task(sub_mw.awrap_tool_call(_req("read_file", {"path": "/w/./shared.py"}, call_id="a2", thread_id="async-sf"), slow_async_handler))
+    t3 = asyncio.create_task(sub_mw.awrap_tool_call(_req("read_file", {"path": "/w/shared.py", "start_line": 1}, call_id="a3", thread_id="async-sf"), slow_async_handler))
+    await asyncio.sleep(0.02)
+    release.set()
+
+    r1, r2, r3 = await asyncio.gather(t1, t2, t3)
+    assert backend_calls["n"] == 1
+    assert [r1.content, r2.content, r3.content] == ["async-doc-1", "async-doc-1", "async-doc-1"]
+    assert [r1.tool_call_id, r2.tool_call_id, r3.tool_call_id] == ["a1", "a2", "a3"]
+    assert any(t.get("kind") == "singleflight_coalesced" for t in read_tool_transforms(r2))
+    assert any(t.get("kind") == "singleflight_coalesced" for t in read_tool_transforms(r3))
+    stats = lead_mw.get_stats("async-sf")
+    assert stats.misses == 1
+    assert stats.hits == 2
+    assert stats.coalesced_hits == 2
+
+
+@pytest.mark.asyncio
+async def test_singleflight_aborts_sharing_on_concurrent_write_preventing_stale_reads():
+    import asyncio
+
+    mw = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True))
+    file_state = {"text": "v1"}
+    leader_entered = asyncio.Event()
+    release_leader = asyncio.Event()
+    read_execs = {"n": 0}
+
+    async def read_handler(req):
+        read_execs["n"] += 1
+        snap = file_state["text"]
+        if req.tool_call["id"] == "r-leader":
+            leader_entered.set()
+            await release_leader.wait()
+        return ToolMessage(content=snap, tool_call_id=req.tool_call["id"], name="read_file", status="success")
+
+    async def write_handler(req):
+        file_state["text"] = "v2"
+        return ToolMessage(content="OK", tool_call_id=req.tool_call["id"], name="str_replace", status="success")
+
+    # Leader reads v1 and pauses mid-flight; waiter joins the same flight
+    t_leader = asyncio.create_task(mw.awrap_tool_call(_req("read_file", {"path": "/w/race.py"}, call_id="r-leader", thread_id="sf-write"), read_handler))
+    await leader_entered.wait()
+    t_waiter = asyncio.create_task(mw.awrap_tool_call(_req("read_file", {"path": "/w/race.py"}, call_id="r-waiter", thread_id="sf-write"), read_handler))
+    await asyncio.sleep(0.02)
+
+    # A concurrent write mutates /w/race.py -> v2 while the leader flight is still running!
+    await mw.awrap_tool_call(_req("str_replace", {"path": "/w/race.py"}, call_id="w1", thread_id="sf-write"), write_handler)
+    release_leader.set()
+
+    leader_msg, waiter_msg = await asyncio.gather(t_leader, t_waiter)
+    assert leader_msg.content == "v1"
+    # Waiter MUST reject leader's stale v1 and re-execute to read fresh v2!
+    assert waiter_msg.content == "v2"
+    assert read_execs["n"] == 2
+    assert mw.get_stats("sf-write").coalesced_hits == 0
+
+
+@pytest.mark.asyncio
+async def test_singleflight_does_not_share_errors_or_exceptions_with_waiters():
+    import asyncio
+
+    mw = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    attempt = {"n": 0}
+
+    async def flaky_handler(req):
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            started.set()
+            await release.wait()
+            return ToolMessage(content="HTTP 502", tool_call_id=req.tool_call["id"], name="web_fetch", status="error")
+        return ToolMessage(content="clean-v2", tool_call_id=req.tool_call["id"], name="web_fetch", status="success")
+
+    t1 = asyncio.create_task(mw.awrap_tool_call(_req("web_fetch", {"url": "https://flaky.example/x"}, call_id="f1", thread_id="sf-err"), flaky_handler))
+    await started.wait()
+    t2 = asyncio.create_task(mw.awrap_tool_call(_req("web_fetch", {"url": "https://flaky.example/x"}, call_id="f2", thread_id="sf-err"), flaky_handler))
+    await asyncio.sleep(0.02)
+    release.set()
+
+    r1, r2 = await asyncio.gather(t1, t2)
+    assert r1.status == "error"
+    assert r2.status == "success"
+    assert r2.content == "clean-v2"
+    assert attempt["n"] == 2
+    assert mw.get_stats("sf-err").coalesced_hits == 0
