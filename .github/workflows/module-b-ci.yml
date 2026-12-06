@@ -42,7 +42,7 @@ jobs:
       - name: Run Module B, extension contract, and regression tests
         working-directory: backend
         run: >-
-          PYTHONPATH=. PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync pytest -q
+          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync pytest -q
           tests/test_tool_result_model_view.py
           tests/test_loop_detection_middleware.py
           tests/test_loop_detection_config.py
@@ -62,7 +62,7 @@ jobs:
       - name: Verify deterministic offline benchmark reproducibility
         working-directory: backend
         run: >-
-          PYTHONPATH=. PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync python
+          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync python
           -m scripts.benchmark.middleware_efficiency
           --pricing qwen
           --enable-b1-cache-aware

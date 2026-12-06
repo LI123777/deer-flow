@@ -276,10 +276,7 @@ def test_real_host_extension_loader_loads_cache_aware_context():
     # Extension middleware is mounted into the lead stack (wrapped by host isolation fence)
     assert len(composed) == 2
     assert any(
-        isinstance(mw, CacheAwareContextMiddleware)
-        or isinstance(getattr(mw, "_inner", None), CacheAwareContextMiddleware)
-        or isinstance(getattr(mw, "inner", None), CacheAwareContextMiddleware)
-        or "CacheAwareContextMiddleware" in repr(mw)
+        isinstance(mw, CacheAwareContextMiddleware) or isinstance(getattr(mw, "_inner", None), CacheAwareContextMiddleware) or isinstance(getattr(mw, "inner", None), CacheAwareContextMiddleware) or "CacheAwareContextMiddleware" in repr(mw)
         for mw in composed
     )
 
