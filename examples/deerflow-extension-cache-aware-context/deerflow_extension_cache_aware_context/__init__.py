@@ -12,19 +12,20 @@ from deerflow_extension_api import (
     extension,
 )
 
-from .pruning import CacheAwareContextMiddleware, CacheAwareOptions
+from .pruning import CacheAwareContextMiddleware, CacheAwareOptions, CacheAwareTelemetry
 
 
 class Contributor:
-    def __init__(self, options: CacheAwareOptions) -> None:
+    def __init__(self, options: CacheAwareOptions, *, telemetry: CacheAwareTelemetry | None = None) -> None:
         self.options = options
+        self.telemetry = telemetry or CacheAwareTelemetry()
 
     def contribute_middlewares(self, app_store, context):
         if not self.options.enabled or context.scope != AgentScope.LEAD:
             return ()
         return (
             MiddlewarePlacement(
-                CacheAwareContextMiddleware(self.options),
+                CacheAwareContextMiddleware(self.options, telemetry=self.telemetry),
                 Placement.MODEL_LOGICAL,
                 AgentScope.LEAD,
             ),
@@ -34,10 +35,18 @@ class Contributor:
 @extension(api="0.2.13", name="cache-aware-context")
 def install(registry, config):
     options = CacheAwareOptions.model_validate(dict(config))
+    telemetry = CacheAwareTelemetry()
 
     async def status(payload, context):
+        thread_id: str | None = None
         if payload:
-            raise ValueError("Status takes no arguments")
+            if not isinstance(payload, dict) or set(payload.keys()) - {"thread_id"}:
+                raise ValueError("Status accepts either no arguments or {'thread_id': str}")
+            raw_tid = payload.get("thread_id")
+            if raw_tid is not None:
+                if not isinstance(raw_tid, str) or not raw_tid.strip():
+                    raise ValueError("thread_id must be a non-empty string")
+                thread_id = raw_tid.strip()
         return {
             "enabled": options.enabled,
             "trigger_tokens": options.trigger_tokens,
@@ -45,6 +54,7 @@ def install(registry, config):
             "cache_hit_discount_ratio": options.cache_hit_discount_ratio,
             "amortization_horizon_turns": options.amortization_horizon_turns,
             "adaptive_stickiness": options.adaptive_stickiness,
+            "telemetry": telemetry.snapshot(thread_id=thread_id),
         }
 
     if (
@@ -64,4 +74,4 @@ def install(registry, config):
         is not True
     ):
         raise RuntimeError("cache-aware-context requires the full-stack plugin host contract")
-    registry.middlewares(Contributor(options))
+    registry.middlewares(Contributor(options, telemetry=telemetry))

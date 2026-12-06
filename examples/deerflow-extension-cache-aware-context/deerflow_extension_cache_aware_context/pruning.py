@@ -25,7 +25,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, NotRequired, override
 
@@ -294,14 +295,124 @@ def plan_epoch_compaction(messages: list[BaseMessage], options: CacheAwareOption
     return best_plan
 
 
+@dataclass(slots=True)
+class _ThreadCompactionStats:
+    steps_evaluated: int = 0
+    epochs_compacted: int = 0
+    messages_compacted: int = 0
+    tokens_saved_est: int = 0
+    skipped_cooldown: int = 0
+    skipped_no_plan: int = 0
+    forced_compactions: int = 0
+    last_observed_p_hit: float | None = None
+    last_effective_alpha: float | None = None
+    last_net_roi_tokens: float | None = None
+
+
+class CacheAwareTelemetry:
+    """Thread-safe, bounded runtime compaction telemetry shared with the plugin status action."""
+
+    def __init__(self, *, max_tracked_threads: int = 100) -> None:
+        self._max_threads = max(1, max_tracked_threads)
+        self._lock = threading.Lock()
+        self._threads: OrderedDict[str, _ThreadCompactionStats] = OrderedDict()
+
+    def _bucket_locked(self, thread_id: str) -> _ThreadCompactionStats:
+        bucket = self._threads.get(thread_id)
+        if bucket is not None:
+            self._threads.move_to_end(thread_id)
+            return bucket
+        bucket = _ThreadCompactionStats()
+        self._threads[thread_id] = bucket
+        while len(self._threads) > self._max_threads:
+            self._threads.popitem(last=False)
+        return bucket
+
+    def record_cooldown(self, thread_id: str) -> None:
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            bucket.steps_evaluated += 1
+            bucket.skipped_cooldown += 1
+
+    def record_no_plan(self, thread_id: str, *, observed_p_hit: float | None = None) -> None:
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            bucket.steps_evaluated += 1
+            bucket.skipped_no_plan += 1
+            if observed_p_hit is not None:
+                bucket.last_observed_p_hit = round(observed_p_hit, 4)
+
+    def record_compaction(self, thread_id: str, plan: EpochPlan) -> None:
+        with self._lock:
+            bucket = self._bucket_locked(thread_id)
+            bucket.steps_evaluated += 1
+            bucket.epochs_compacted += 1
+            bucket.messages_compacted += len(plan.candidates)
+            bucket.tokens_saved_est += plan.delta_tokens
+            if plan.forced:
+                bucket.forced_compactions += 1
+            bucket.last_observed_p_hit = plan.observed_p_hit
+            bucket.last_effective_alpha = plan.effective_alpha
+            bucket.last_net_roi_tokens = plan.net_roi_tokens
+
+    def snapshot(self, thread_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if thread_id is not None:
+                bucket = self._threads.get(thread_id)
+                buckets = [bucket] if bucket is not None else []
+                tracked_threads = 1 if bucket is not None else 0
+            else:
+                buckets = list(self._threads.values())
+                tracked_threads = len(buckets)
+
+            last_bucket = buckets[-1] if buckets else None
+            return {
+                "scope": thread_id if thread_id is not None else "all",
+                "tracked_threads": tracked_threads,
+                "steps_evaluated": sum(b.steps_evaluated for b in buckets),
+                "epochs_compacted": sum(b.epochs_compacted for b in buckets),
+                "messages_compacted": sum(b.messages_compacted for b in buckets),
+                "tokens_saved_est": sum(b.tokens_saved_est for b in buckets),
+                "skipped_cooldown": sum(b.skipped_cooldown for b in buckets),
+                "skipped_no_plan": sum(b.skipped_no_plan for b in buckets),
+                "forced_compactions": sum(b.forced_compactions for b in buckets),
+                "last_observed_p_hit": last_bucket.last_observed_p_hit if last_bucket is not None else None,
+                "last_effective_alpha": last_bucket.last_effective_alpha if last_bucket is not None else None,
+                "last_net_roi_tokens": last_bucket.last_net_roi_tokens if last_bucket is not None else None,
+            }
+
+    def reset(self, thread_id: str | None = None) -> None:
+        with self._lock:
+            if thread_id is None:
+                self._threads.clear()
+            else:
+                self._threads.pop(thread_id, None)
+
+
 class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
     """Epoch-batched read-only tool-result pruning middleware preserving KV prefix cache."""
 
     state_schema = CacheAwareState
 
-    def __init__(self, options: CacheAwareOptions) -> None:
+    def __init__(
+        self,
+        options: CacheAwareOptions,
+        *,
+        telemetry: CacheAwareTelemetry | None = None,
+    ) -> None:
         super().__init__()
         self._options = options
+        self._telemetry = telemetry or CacheAwareTelemetry()
+
+    def get_telemetry(self, thread_id: str | None = None) -> dict[str, Any]:
+        return self._telemetry.snapshot(thread_id=thread_id)
+
+    @staticmethod
+    def _thread_id(runtime: Runtime | None) -> str:
+        ctx = getattr(runtime, "context", None)
+        if isinstance(ctx, dict) and ctx.get("thread_id"):
+            return str(ctx["thread_id"])
+        return "default"
 
     def release_policy_parameters(self) -> dict[str, object]:
         return {
@@ -309,7 +420,7 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
             **self._options.model_dump(mode="python"),
         }
 
-    def _run_step(self, state: CacheAwareState) -> dict[str, Any] | None:
+    def _run_step(self, state: CacheAwareState, runtime: Runtime | None = None) -> dict[str, Any] | None:
         if not self._options.enabled:
             return None
 
@@ -317,6 +428,7 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
         if len(messages) <= self._options.preserve_recent_messages + 2:
             return None
 
+        thread_id = self._thread_id(runtime)
         meta = dict(state.get(STATE_KEY) or {})
         calls_seen = int(meta.get("calls_seen", 0)) + 1
         last_epoch_call = meta.get("last_epoch_call")
@@ -326,11 +438,21 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
         total_tokens = sum(_estimate_tokens(m) for m in messages)
         in_cooldown = isinstance(last_epoch_call, int) and (calls_seen - last_epoch_call) < self._options.min_calls_between_epochs and total_tokens < self._options.force_prune_tokens
         if in_cooldown:
+            self._telemetry.record_cooldown(thread_id)
             meta["calls_seen"] = calls_seen
             return {STATE_KEY: meta}
 
         plan = plan_epoch_compaction(messages, self._options)
         if plan is None:
+            observed_p = (
+                estimate_observed_hit_probability(
+                    messages,
+                    min_observations=self._options.adaptive_min_observations,
+                )
+                if self._options.adaptive_stickiness
+                else None
+            )
+            self._telemetry.record_no_plan(thread_id, observed_p_hit=observed_p)
             meta["calls_seen"] = calls_seen
             return {STATE_KEY: meta}
 
@@ -361,6 +483,7 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
                 )
             )
 
+        self._telemetry.record_compaction(thread_id, plan)
         logger.info(
             "Cache-aware epoch %d compacted %d tool results (delta_tokens=%d, suffix_after=%d, net_roi=%.1f, alpha_eff=%.3f, p_hit=%s, forced=%s)",
             next_epoch,
@@ -388,8 +511,8 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
 
     @override
     def before_model(self, state: CacheAwareState, runtime: Runtime) -> dict[str, Any] | None:
-        return self._run_step(state)
+        return self._run_step(state, runtime)
 
     @override
     async def abefore_model(self, state: CacheAwareState, runtime: Runtime) -> dict[str, Any] | None:
-        return self._run_step(state)
+        return self._run_step(state, runtime)

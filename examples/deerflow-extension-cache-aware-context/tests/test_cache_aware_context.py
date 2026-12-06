@@ -6,7 +6,9 @@ import hashlib
 from types import SimpleNamespace
 
 import pytest
-from deerflow_extension_api import AgentScope, canonical_hash, read_tool_transforms
+from deerflow_extension_api import AgentScope, canonical_hash, read_tool_transforms, tool_result_source_digest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
 from deerflow_extension_cache_aware_context import install
 from deerflow_extension_cache_aware_context.pruning import (
     EPOCH_KEY,
@@ -19,7 +21,6 @@ from deerflow_extension_cache_aware_context.pruning import (
     find_eligible_candidates,
     plan_epoch_compaction,
 )
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 
 def _pair(idx: int, tool_name: str, content: str, *, args: dict | None = None, status: str = "success", extra_kwargs: dict | None = None):
@@ -164,8 +165,6 @@ async def test_extension_install_registers_plugin_and_lead_middleware():
 
 
 def test_compaction_records_extension_api_transform_trail_readable_by_observers():
-    from deerflow_extension_api import read_tool_transforms, tool_result_source_digest
-
     opts = CacheAwareOptions(enabled=True, trigger_tokens=4000, preserve_recent_messages=4, min_result_chars=2000)
     mw = CacheAwareContextMiddleware(opts)
     raw = "OBS-PAYLOAD-" + ("K" * 6000)
@@ -283,3 +282,69 @@ def test_real_host_extension_loader_loads_cache_aware_context():
         or "CacheAwareContextMiddleware" in repr(mw)
         for mw in composed
     )
+
+
+@pytest.mark.asyncio
+async def test_status_action_reports_live_compaction_telemetry_per_thread_and_aggregate():
+    registered = {"plugin": None, "contributor": None}
+
+    class _FakeRegistry:
+        def plugin(self, contrib):
+            registered["plugin"] = contrib
+            return True
+
+        def middlewares(self, contributor):
+            registered["contributor"] = contributor
+
+    install(
+        _FakeRegistry(),
+        {
+            "enabled": True,
+            "trigger_tokens": 4000,
+            "preserve_recent_messages": 4,
+            "min_result_chars": 2000,
+            "min_calls_between_epochs": 4,
+        },
+    )
+    status_action = registered["plugin"].backend[0]
+    (placement,) = registered["contributor"].contribute_middlewares(None, SimpleNamespace(scope=AgentScope.LEAD))
+    mw = placement.middleware
+
+    # Build a thread with bulky old read_file outputs -> triggers epoch 1 compaction
+    messages = [HumanMessage(id="u0", content="Audit")]
+    for i in range(1, 6):
+        messages.extend(_pair(i, "read_file", f"file-{i}-" + ("Z" * 6000)))
+    messages.extend([AIMessage(id="at1", content="1"), HumanMessage(id="ut1", content="2"), AIMessage(id="at2", content="3"), HumanMessage(id="ut2", content="4")])
+
+    rt1 = SimpleNamespace(context={"thread_id": "t-live-1"})
+    upd1 = mw.before_model({"messages": messages}, rt1)
+    assert upd1 is not None and "messages" in upd1
+
+    # Next step on same thread hits cooldown
+    upd2 = mw.before_model({"messages": messages, "cache_aware_compaction": upd1["cache_aware_compaction"]}, rt1)
+    assert upd2 is not None and "messages" not in upd2
+
+    # Query per-thread status
+    s1 = await status_action.handler({"thread_id": "t-live-1"}, SimpleNamespace())
+    tel1 = s1["telemetry"]
+    assert tel1["scope"] == "t-live-1"
+    assert tel1["steps_evaluated"] == 2
+    assert tel1["epochs_compacted"] == 1
+    assert tel1["messages_compacted"] >= 4
+    assert tel1["tokens_saved_est"] > 0
+    assert tel1["skipped_cooldown"] == 1
+    assert tel1["last_net_roi_tokens"] > 0
+
+    # Query aggregate status
+    s_all = await status_action.handler({}, SimpleNamespace())
+    assert s_all["telemetry"]["scope"] == "all"
+    assert s_all["telemetry"]["tracked_threads"] == 1
+    assert s_all["telemetry"]["epochs_compacted"] == 1
+
+    # Query unseen thread returns zeros
+    s_empty = await status_action.handler({"thread_id": "unseen"}, SimpleNamespace())
+    assert s_empty["telemetry"]["steps_evaluated"] == 0
+
+    # Unknown payload keys are rejected
+    with pytest.raises(ValueError):
+        await status_action.handler({"unexpected": 1}, SimpleNamespace())

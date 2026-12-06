@@ -622,3 +622,75 @@ class TestPromptCacheEconomicsAndBustAttribution:
             "provider_replica_miss": 1,
             "tool_transform:CacheAwareContextMiddleware:cache_aware_epoch_compacted": 1,
         }
+
+    def test_live_prompt_cache_summary_tracks_threads_pricing_idempotency_and_reset(self):
+        from types import SimpleNamespace
+
+        from langchain_core.messages import SystemMessage
+
+        mw = TokenUsageMiddleware()
+        rt_a = SimpleNamespace(context={"thread_id": "thr-a", "run_id": "r1"})
+        rt_b = SimpleNamespace(context={"thread_id": "thr-b", "run_id": "r1"})
+        sys_msg = SystemMessage(content="System " * 100)
+        u1 = HumanMessage(content="Hello")
+
+        # Thread A: turn 1 cold, turn 2 warm hit, turn 3 replica miss bust
+        mw.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1], runtime=rt_a), lambda r: r)
+        m1 = mw.after_model(
+            {"messages": [u1, AIMessage(content="a1", usage_metadata={"input_tokens": 2000, "output_tokens": 50, "total_tokens": 2050, "input_token_details": {"cache_read": 0}})]},
+            rt_a,
+        )["messages"][0]
+
+        mw.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1, m1], runtime=rt_a), lambda r: r)
+        m2 = mw.after_model(
+            {"messages": [u1, m1, AIMessage(content="a2", usage_metadata={"input_tokens": 3000, "output_tokens": 100, "total_tokens": 3100, "input_token_details": {"cache_read": 2400}})]},
+            rt_a,
+        )["messages"][0]
+
+        # Re-applying on already-annotated m2 MUST be idempotent (no double counting!)
+        assert mw.after_model({"messages": [u1, m1, m2]}, rt_a) is None
+
+        u2 = HumanMessage(content="More")
+        mw.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1, m1, u2], runtime=rt_a), lambda r: r)
+        mw.after_model(
+            {"messages": [u1, m1, m2, u2, AIMessage(content="a3", usage_metadata={"input_tokens": 3500, "output_tokens": 50, "total_tokens": 3550, "input_token_details": {"cache_read": 0}})]},
+            rt_a,
+        )
+
+        # Thread B: 1 warm turn
+        mw.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1], runtime=rt_b), lambda r: r)
+        mw.after_model(
+            {"messages": [u1, AIMessage(content="b1", usage_metadata={"input_tokens": 4000, "output_tokens": 200, "total_tokens": 4200, "input_token_details": {"cache_read": 3200}})]},
+            rt_b,
+        )
+
+        sum_a = mw.get_prompt_cache_summary(
+            "thr-a",
+            input_per_million=0.8,
+            input_cache_hit_per_million=0.16,
+            output_per_million=2.0,
+            currency="CNY",
+        )
+        assert sum_a["scope"] == "thr-a"
+        assert sum_a["steps"] == 3
+        assert sum_a["total_input_tokens"] == 8500
+        assert sum_a["total_cache_read_tokens"] == 2400
+        assert sum_a["total_output_tokens"] == 200
+        assert sum_a["cache_bust_count"] == 1
+        assert sum_a["bust_causes"] == {"provider_replica_miss": 1}
+        assert sum_a["last_suspected_cause"] == "provider_replica_miss"
+        assert sum_a["cache_savings"] > 0.0
+        assert sum_a["effective_cost"] < sum_a["uncached_baseline_cost"]
+
+        sum_all = mw.get_prompt_cache_summary()
+        assert sum_all["scope"] == "all"
+        assert sum_all["tracked_threads"] == 2
+        assert sum_all["steps"] == 4
+        assert sum_all["total_input_tokens"] == 12500
+        assert sum_all["total_cache_read_tokens"] == 5600
+
+        # Resetting thread A clears only thread A
+        mw.reset("thr-a")
+        assert mw.get_prompt_cache_summary("thr-a")["steps"] == 0
+        assert mw.get_prompt_cache_summary("thr-b")["steps"] == 1
+        assert mw.get_prompt_cache_summary()["tracked_threads"] == 1

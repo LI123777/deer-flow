@@ -8,6 +8,7 @@ import logging
 import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, override
 
 from langchain.agents import AgentState
@@ -581,6 +582,21 @@ def _attribute_completed_subagent_usage(messages: list[Any]) -> dict[int, AIMess
     return state_updates
 
 
+@dataclass(slots=True)
+class _ThreadPromptCacheTotals:
+    """Bounded in-memory live prompt-cache ledger for a single thread."""
+
+    steps: int = 0
+    total_input_tokens: int = 0
+    total_cache_read_tokens: int = 0
+    total_output_tokens: int = 0
+    cache_bust_count: int = 0
+    bust_causes: dict[str, int] = field(default_factory=dict)
+    last_cache_hit_rate: float | None = None
+    last_prefix_preserved: bool | None = None
+    last_suspected_cause: str | None = None
+
+
 class TokenUsageMiddleware(AgentMiddleware):
     """Logs token usage from model responses, tracks prefix stability, and annotates each AI step."""
 
@@ -590,6 +606,7 @@ class TokenUsageMiddleware(AgentMiddleware):
         self._lock = threading.Lock()
         self._prev_prefixes: OrderedDict[tuple[str, str], list[tuple[str, str, str | None]]] = OrderedDict()
         self._latest_diffs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._thread_cache_totals: OrderedDict[str, _ThreadPromptCacheTotals] = OrderedDict()
 
     @staticmethod
     def _scope_key(runtime: Runtime | None) -> tuple[str, str]:
@@ -605,11 +622,102 @@ class TokenUsageMiddleware(AgentMiddleware):
             if thread_id is None:
                 self._prev_prefixes.clear()
                 self._latest_diffs.clear()
+                self._thread_cache_totals.clear()
             else:
                 keys = [k for k in self._prev_prefixes if k[0] == thread_id]
                 for k in keys:
                     self._prev_prefixes.pop(k, None)
                     self._latest_diffs.pop(k, None)
+                self._thread_cache_totals.pop(thread_id, None)
+
+    def _record_cache_telemetry(
+        self,
+        thread_id: str,
+        cache_metrics: dict[str, Any],
+        *,
+        output_tokens: int,
+    ) -> None:
+        with self._lock:
+            totals = self._thread_cache_totals.get(thread_id)
+            if totals is None:
+                totals = _ThreadPromptCacheTotals()
+                self._thread_cache_totals[thread_id] = totals
+            else:
+                self._thread_cache_totals.move_to_end(thread_id)
+            while len(self._thread_cache_totals) > self._max_tracked_runs:
+                self._thread_cache_totals.popitem(last=False)
+
+            totals.steps += 1
+            totals.total_input_tokens += int(cache_metrics.get("input_tokens", 0))
+            totals.total_cache_read_tokens += int(cache_metrics.get("cache_read_tokens", 0))
+            totals.total_output_tokens += max(0, int(output_tokens))
+            totals.last_cache_hit_rate = cache_metrics.get("cache_hit_rate")
+            totals.last_prefix_preserved = cache_metrics.get("prefix_preserved")
+            cause = cache_metrics.get("suspected_cause")
+            totals.last_suspected_cause = str(cause) if cause is not None else None
+            if cache_metrics.get("cache_bust_suspected"):
+                totals.cache_bust_count += 1
+                cause_key = str(cause or "unattributed")
+                totals.bust_causes[cause_key] = totals.bust_causes.get(cause_key, 0) + 1
+
+    def get_prompt_cache_summary(
+        self,
+        thread_id: str | None = None,
+        *,
+        input_per_million: float = 0.0,
+        input_cache_hit_per_million: float = 0.0,
+        output_per_million: float = 0.0,
+        currency: str = "CNY",
+    ) -> dict[str, Any]:
+        """Return live in-memory prompt-cache economics for one thread or all tracked threads."""
+        with self._lock:
+            if thread_id is not None:
+                bucket = self._thread_cache_totals.get(thread_id)
+                buckets = [bucket] if bucket is not None else []
+                tracked_threads = 1 if bucket is not None else 0
+            else:
+                buckets = list(self._thread_cache_totals.values())
+                tracked_threads = len(buckets)
+
+            steps = sum(b.steps for b in buckets)
+            total_in = sum(b.total_input_tokens for b in buckets)
+            total_hit = sum(b.total_cache_read_tokens for b in buckets)
+            total_out = sum(b.total_output_tokens for b in buckets)
+            bust_count = sum(b.cache_bust_count for b in buckets)
+            bust_causes: dict[str, int] = {}
+            for b in buckets:
+                for cause_key, count in b.bust_causes.items():
+                    bust_causes[cause_key] = bust_causes.get(cause_key, 0) + count
+            last_bucket = buckets[-1] if buckets else None
+            last_hit_rate = last_bucket.last_cache_hit_rate if last_bucket is not None else None
+            last_preserved = last_bucket.last_prefix_preserved if last_bucket is not None else None
+            last_cause = last_bucket.last_suspected_cause if last_bucket is not None else None
+
+        total_miss = max(0, total_in - total_hit)
+        hit_rate = round(total_hit / total_in, 4) if total_in > 0 else 0.0
+        result: dict[str, Any] = {
+            "scope": thread_id if thread_id is not None else "all",
+            "tracked_threads": tracked_threads,
+            "steps": steps,
+            "total_input_tokens": total_in,
+            "total_cache_read_tokens": total_hit,
+            "total_cache_miss_tokens": total_miss,
+            "total_output_tokens": total_out,
+            "overall_cache_hit_rate": hit_rate,
+            "cache_bust_count": bust_count,
+            "bust_causes": dict(sorted(bust_causes.items())),
+            "last_cache_hit_rate": last_hit_rate,
+            "last_prefix_preserved": last_preserved,
+            "last_suspected_cause": last_cause,
+        }
+        if input_per_million > 0.0:
+            effective_cost = (total_miss * input_per_million + total_hit * input_cache_hit_per_million + total_out * output_per_million) / 1_000_000.0
+            uncached_cost = (total_in * input_per_million + total_out * output_per_million) / 1_000_000.0
+            result["currency"] = currency
+            result["effective_cost"] = round(effective_cost, 6)
+            result["uncached_baseline_cost"] = round(uncached_cost, 6)
+            result["cache_savings"] = round(uncached_cost - effective_cost, 6)
+        return result
 
     def _record_model_request(self, request: ModelRequest) -> None:
         scope = self._scope_key(getattr(request, "runtime", None))
@@ -673,8 +781,12 @@ class TokenUsageMiddleware(AgentMiddleware):
         todos = state.get("todos") or []
         attribution = _build_attribution(last, todos if isinstance(todos, list) else [])
         prefix_diff = self._consume_latest_diff(runtime)
-        cache_metrics = _build_prompt_cache_metrics(messages, last, prefix_diff=prefix_diff)
         additional_kwargs = dict(getattr(last, "additional_kwargs", {}) or {})
+        existing_cache_metrics = additional_kwargs.get(PROMPT_CACHE_METRICS_KEY)
+        if isinstance(existing_cache_metrics, dict) and prefix_diff is None:
+            cache_metrics = existing_cache_metrics
+        else:
+            cache_metrics = _build_prompt_cache_metrics(messages, last, prefix_diff=prefix_diff)
 
         attribution_same = additional_kwargs.get(TOKEN_USAGE_ATTRIBUTION_KEY) == attribution
         cache_same = (cache_metrics is None) or (additional_kwargs.get(PROMPT_CACHE_METRICS_KEY) == cache_metrics)
@@ -684,6 +796,10 @@ class TokenUsageMiddleware(AgentMiddleware):
         additional_kwargs[TOKEN_USAGE_ATTRIBUTION_KEY] = attribution
         if cache_metrics is not None:
             additional_kwargs[PROMPT_CACHE_METRICS_KEY] = cache_metrics
+            if not cache_same:
+                thread_id, _ = self._scope_key(runtime)
+                out_tokens = int(usage.get("output_tokens", 0)) if isinstance(usage, dict) else 0
+                self._record_cache_telemetry(thread_id, cache_metrics, output_tokens=out_tokens)
             if cache_metrics["cache_bust_suspected"]:
                 logger.warning(
                     "Prompt cache bust suspected: hit_rate dropped from %.1f%% to %.1f%% (input=%d, cache_read=%d, cause=%s, diverged_idx=%s)",
