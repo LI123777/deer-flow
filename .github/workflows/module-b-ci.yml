@@ -1,0 +1,124 @@
+name: Module B CI
+
+on:
+  push:
+    branches:
+      - feat/middleware-efficiency
+      - "pr/*"
+  pull_request:
+    branches:
+      - feat/middleware-efficiency
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: module-b-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  module-b-tests:
+    name: Module B Suite & Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          # Must match backend/Dockerfile's UV_IMAGE tag; pinned by backend/tests/test_ci_uv_version_pin.py
+          version: "0.11.1"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Verify extension documentation snapshot is synced
+        run: uv run --project backend --no-sync python scripts/sync_extension_documentation.py --check
+
+      - name: Run Module B, extension contract, and regression tests
+        working-directory: backend
+        run: >-
+          PYTHONPATH=. PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync pytest -q
+          tests/test_tool_result_model_view.py
+          tests/test_loop_detection_middleware.py
+          tests/test_loop_detection_config.py
+          tests/test_tool_result_cache_middleware.py
+          tests/test_token_usage_middleware.py
+          tests/test_extension_host_contracts.py
+          tests/test_extension_documentation.py
+          tests/test_extension_package_ci.py
+          tests/test_extension_api_surface.py
+          tests/test_middleware_release_policy.py
+          tests/test_ci_uv_version_pin.py
+          tests/test_typesafe_config.py
+          tests/test_detect_blocking_io_static.py
+          tests/test_bench_middleware_efficiency.py
+          ../examples/deerflow-extension-cache-aware-context/tests/test_cache_aware_context.py
+
+      - name: Verify deterministic offline benchmark reproducibility
+        working-directory: backend
+        run: >-
+          PYTHONPATH=. PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync python
+          -m scripts.benchmark.middleware_efficiency
+          --pricing qwen
+          --enable-b1-cache-aware
+          --enable-b3-cache
+          --output-json /tmp/module-b-ci-bench.json
+          --output-md /tmp/module-b-ci-bench.md
+
+      - name: Lint Module B backend files with ruff
+        working-directory: backend
+        run: >-
+          uv run --no-sync ruff check
+          packages/extension-api/deerflow_extension_api/tool_transform.py
+          packages/extension-api/deerflow_extension_api/__init__.py
+          packages/harness/deerflow/config/loop_detection_config.py
+          packages/harness/deerflow/config/tool_result_cache_config.py
+          packages/harness/deerflow/config/app_config.py
+          packages/harness/deerflow/agents/middlewares/tool_error_handling_middleware.py
+          packages/harness/deerflow/agents/middlewares/token_usage_middleware.py
+          packages/harness/deerflow/agents/middlewares/loop_detection_middleware.py
+          packages/harness/deerflow/agents/middlewares/tool_result_cache_middleware.py
+          tests/test_tool_result_model_view.py
+          tests/test_loop_detection_middleware.py
+          tests/test_tool_result_cache_middleware.py
+          tests/test_token_usage_middleware.py
+          tests/test_extension_host_contracts.py
+          tests/test_extension_documentation.py
+          tests/test_middleware_release_policy.py
+          tests/test_bench_middleware_efficiency.py
+
+  extension-package-isolation:
+    name: Standalone Extension Wheel & Isolation Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.1"
+
+      - name: Install host dependencies for check_extension.py
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Build and verify extension wheel contract
+        run: uv run --project backend --no-sync python scripts/check_extension.py examples/deerflow-extension-cache-aware-context
+
+      - name: Run isolated extension tests and ruff checks
+        shell: bash
+        run: |
+          cd examples/deerflow-extension-cache-aware-context
+          uv venv --python 3.12
+          uv pip install -e ../../backend/packages/extension-api
+          uv pip install -e ".[dev]"
+          uv run --no-project pytest -q
+          uv run --no-project ruff check .
+          uv run --no-project ruff format --check .
