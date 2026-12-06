@@ -87,6 +87,40 @@
     },
     "docs_url": "https://github.com/bytedance/deer-flow/tree/main/examples/deerflow-extension-bookmarks#readme"
   },
+  "deerflow-extension-cache-aware-context": {
+    "schema_version": 1,
+    "id": "community.cache-aware-context",
+    "category": "governance",
+    "icon": "scissors",
+    "locales": {
+      "zh-CN": {
+        "title": "前缀缓存感知上下文裁剪",
+        "description": "基于 KV 前缀缓存摊销 ROI 的 Epoch 批量裁剪插件，无需第三方付费分类 API。",
+        "usage": [
+          {
+            "title": "按纪元批量裁剪",
+            "description": "在纪元内保持历史前缀 100% 字节稳定以最大化 Qwen/DeepSeek KV 缓存命中；仅当摊销收益为正时集中裁剪旧只读工具结果。"
+          }
+        ],
+        "requirements": [
+          "纯本地确定性裁剪策略，无需任何外部付费服务密钥。"
+        ]
+      },
+      "en-US": {
+        "title": "Cache-aware context pruning",
+        "description": "Epoch-batched read-only tool-result pruning optimized for KV prefix-cache amortization (Qwen / DeepSeek / OpenAI).",
+        "usage": [
+          {
+            "title": "Amortized epoch compaction",
+            "description": "Preserves exact prefix stability between epochs and batch-prunes obsolete read-only tool results only when amortized cache savings exceed the one-time rebuild penalty."
+          }
+        ],
+        "requirements": [
+          "Pure local deterministic policy; requires no external paid classifier API."
+        ]
+      }
+    }
+  },
   "deerflow-extension-example": {
     "schema_version": 1,
     "id": "catalog/example",

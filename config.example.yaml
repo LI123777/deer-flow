@@ -1632,6 +1632,36 @@ loop_detection:
   #   bash:
   #     warn: 150
   #     hard_limit: 300
+  # Layer 1.5 multi-turn stagnation detection (period-2/3 error-bearing ping-pong
+  # cycles, near-duplicate parameter jitter, and divergent-command identical-error
+  # loops). Legitimate iterative debugging across file writes is preserved via
+  # edit-boundary error-class progress tracking.
+  stagnation_detection_enabled: true
+  pingpong_warn_cycles: 2
+  pingpong_hard_cycles: 3
+  jitter_warn_threshold: 4
+  jitter_hard_limit: 6
+  jitter_similarity_threshold: 0.55
+
+# ============================================================================
+# Tool Result Cache Middleware Configuration (Opt-In)
+# ============================================================================
+# Thread-scoped, cross-subagent read-only tool result cache with URL/query/path
+# normalization, pre+post in-flight write barriers (eliminating parallel
+# write/read races), concurrent singleflight coalescing, and optional zero-I/O
+# hot-path VCR record/replay for deterministic offline evaluation.
+# Opt-in by default (enabled: false) so untouched deployments behave identically.
+
+tool_result_cache:
+  enabled: false
+  # web_ttl_seconds: 300
+  # max_entries_per_thread: 128
+  # max_tracked_threads: 100
+  # max_entry_chars: 100000
+  # cache_web_tools: true
+  # cache_file_read_tools: true
+  # vcr_mode: off            # off | record | replay
+  # vcr_cassette_path: null
 
 # ============================================================================
 # PII Redaction Middleware Configuration (issue #3190)

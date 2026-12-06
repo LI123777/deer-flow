@@ -11,6 +11,9 @@ dependencies = [
     "pydantic>=2.0",
 ]
 
+[project.entry-points."deerflow.extensions"]
+cache-aware-context = "deerflow_extension_cache_aware_context:install"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
@@ -24,3 +27,17 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["deerflow_extension_cache_aware_context"]
+
+[tool.ruff]
+line-length = 240
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["deerflow_extension_cache_aware_context"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "community.cache-aware-context",
   "category": "governance",
-  "icon": "layers",
+  "icon": "scissors",
   "locales": {
     "zh-CN": {
       "title": "前缀缓存感知上下文裁剪",
