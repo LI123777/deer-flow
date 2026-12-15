@@ -45,6 +45,19 @@ python .venv/Scripts/venv_python.py --chdir-backend -m scripts.benchmark.middlew
 
 # Re-render zero-dependency SVG charts under results/charts/
 python .venv/Scripts/venv_python.py --chdir-backend -m scripts.benchmark.middleware_efficiency.render_charts
+
+# 3-arm Multi-Agent Repo Audit & Repair E2E ablation (offline deterministic, zero API cost)
+PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor" \
+  python -m scripts.benchmark.middleware_efficiency.repo_audit_e2e --mode offline \
+  --output-json scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-offline.json \
+  --output-md scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-offline.md
+
+# 3-arm Multi-Agent Repo Audit & Repair E2E ablation (live DashScope API, ~¥0.02 total)
+PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor" \
+  python -m scripts.benchmark.middleware_efficiency.repo_audit_e2e --mode live \
+  --lead-model qwen-plus --explorer-model qwen-flash --arm-pause-seconds 5 \
+  --output-json scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-live.json \
+  --output-md scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-live.md
 ```
 
 `--enable-b1-cache-aware` adds the `cache_aware_epoch` arm from
@@ -163,6 +176,23 @@ Real `qwen-plus` inside real LangChain `create_agent` graphs + production DeerFl
 Live testing also uncovered and fixed two real production edge cases missed by synthetic sequential tests:
 1. **Parallel tool-batch write/read race in `ToolResultCacheMiddleware`**: `qwen-plus` issued `[str_replace, read_file]` in a single `AIMessage`, causing an in-memory cache hit to beat concurrent disk I/O before `finally:` invalidation ran; fixed with pre+post double-invalidation and an in-flight write barrier (`test_concurrent_write_in_flight_prevents_stale_cache_hit_and_stale_repopulation`).
 2. **Divergent-command identical-error stagnation in `LoopDetectionMiddleware`**: `qwen-plus` varied shell commands enough to drop Jaccard similarity below 0.5 while hitting the exact same `ModuleNotFoundError` 9 times; fixed via Layer 1.5c same-tool consecutive concrete-error-signature stagnation detection that resets cleanly after any file write or successful execution.
+
+### 3. Multi-Agent Repo Audit & Repair 3-Arm E2E Ablation (`repo_audit_e2e.py`)
+
+Combines the standalone `deerflow-extension-repo-auditor` package (AST DAG planner + SQLite WAL transactional board) with the full Module B middleware stack (`CacheAwareContextMiddleware` + `SubagentBlackboardMiddleware` + `ToolResultCacheMiddleware` + `TokenUsageMiddleware` + `LoopDetectionMiddleware`) on a 5-module fixture repository (shared hot `core/config.py`, 2 real bugs, downstream `checkout`, and an unsolvable SDK trap):
+
+- **Offline deterministic (`results/repo-audit-e2e-offline.json`, zero API cost, real middlewares + real on-disk `pytest`)**:
+  - `vanilla_qwen_plus`: `20` backend execs, `0` B3 hits, `PASS`, `0` FP, `¥0.017579`
+  - `full_stack_qwen_plus`: `17` backend execs, `2` B3 hits (`2` Singleflight coalesced), `b2_trap_hard_stopped=True`, `blackboard_advisories_shared=1`, `b1_breakpoints_emitted=True`, `PASS`, `0` FP, `¥0.016830` (**−4.3%**)
+  - `full_stack_tiered` (`qwen-plus` + `qwen-turbo`): `17` backend execs, `2` B3 hits (`2` coalesced), `PASS`, `0` FP, **`¥0.010073` (−42.7%)**
+- **Live DashScope (`results/repo-audit-e2e-live.json`, real `qwen-plus` Fixer + `qwen-flash` read-only parallel Explorers + real on-disk `pytest`)**:
+  - `vanilla_qwen_plus`: `38.49s`, `12` backend execs (`9` `read_file`), `0` B3 hits, `PASS (2/2)`, `¥0.007178`
+  - `full_stack_qwen_plus`: `31.12s` (**−19.1%**), `8` backend execs (`5` `read_file`, **4 B3 hits / 44.4%**), `PASS (2/2)`, `¥0.007207`
+  - `full_stack_tiered`: **`26.87s` (−30.2%)**, `8` backend execs (`5` `read_file`, **4 B3 hits / 44.4%**), `PASS (2/2)`, `0` FP, **`¥0.004484` (−37.5%)**
+
+Live testing also validated two additional systems lessons:
+1. **Least-privilege role separation unlocks B3 caching**: scoping Explorers to read-only `[read_file]` avoided parallel `bash(pytest)` calls triggering B3's fail-closed workspace write barrier (`0% -> 44.4%` B3 read hit rate).
+2. **Short-prefix explicit `cache_control` vs implicit caching**: attaching explicit `cache_control: {"type": "ephemeral"}` to a ~50-token DashScope system prompt (< 1,024-token explicit minimum) dropped `cache_read_tokens` from `5,824` to `2,904`, empirically justifying `ModelConfig.explicit_cache_breakpoints = False` (opt-in) by default.
 
 ## Historical runs
 

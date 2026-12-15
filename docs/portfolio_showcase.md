@@ -1,6 +1,6 @@
-# DeerFlow 2.0 Runtime Context Governance & Reliability Middleware Suite (Module B)
+# DeerFlow 2.0 Runtime Context Governance, Distributed Middleware Suite & Multi-Agent Repo Auditor
 
-> Deep systems upgrades to [`bytedance/deer-flow`](https://github.com/bytedance/deer-flow) (base `56370da54a5c`, harness `2.3.0.dev0`) addressing prompt-cache economics, multi-turn stagnation recovery, and concurrent cross-subagent tool caching — validated across deterministic offline benchmarks and live DashScope `qwen-plus` multi-step agent runs.
+> Deep systems upgrades to [`bytedance/deer-flow`](https://github.com/bytedance/deer-flow) (base `56370da54a5c`, harness `2.3.0.dev0`) addressing prompt-cache economics, multi-turn stagnation recovery, cross-subagent failure sharing, distributed concurrent tool caching, and an Extension-First Multi-Agent repository audit/repair vertical — validated across deterministic offline benchmarks, live DashScope (`qwen-plus` / `qwen-flash`) multi-step runs, and green GitHub Actions CI ([Module B CI](https://github.com/LI123777/deer-flow/actions/workflows/module-b-ci.yml)).
 
 ---
 
@@ -8,17 +8,21 @@
 
 ```mermaid
 flowchart TD
-    USER["User / Multi-Step Agent Run"] --> CHAIN["DeerFlow Middleware Chain (Lead + Subagent)"]
+    USER["User / Multi-Agent Audit Run"] --> GW["Gateway API (token-usage & DELETE thread cleanup)"]
+    GW --> CHAIN["DeerFlow Middleware Chain (Lead + Subagents)"]
     CHAIN --> ERR["Turn-1 Static Contract Fix (ToolErrorHandlingMiddleware)"]
-    CHAIN --> B1["Module B1: CacheAwareContextMiddleware (Extension-First)"]
-    CHAIN --> OBS["TokenUsageMiddleware (Prefix-Fingerprint Diff + Bust Attribution)"]
-    CHAIN --> B2["Module B2: LoopDetectionMiddleware v2 (Edit-Boundary + Ping-Pong + Error Stagnation)"]
-    CHAIN --> B3["Module B3: ToolResultCacheMiddleware (Thread-Scoped + Pre/Post Write Barrier + VCR)"]
+    CHAIN --> B1["Module B1: CacheAwareContextMiddleware (Extension-First + Explicit Breakpoints)"]
+    CHAIN --> OBS["TokenUsageMiddleware (Prefix-Diff + Shared PromptCacheTelemetryStore)"]
+    CHAIN --> B2["Module B2: LoopDetectionMiddleware v2 (Edit-Boundary + Ping-Pong + Stagnation)"]
+    CHAIN --> BB["SubagentBlackboardMiddleware (Trailing HumanMessage Advisory)"]
+    CHAIN --> B3["Module B3: ToolResultCacheMiddleware (Singleflight + Write Barrier + InMemory/Redis Lua + VCR)"]
+    CHAIN --> AUDIT["Vertical Showcase: deerflow-extension-repo-auditor (AST DAG + SQLite WAL Board)"]
 
-    B1 -->|"Epoch-batched ROI pruning + adaptive p_hit"| LLM["LLM Provider (Qwen / DeepSeek)"]
-    OBS -->|"Distinguishes tool_transform vs provider_replica_miss"| LLM
-    B3 -->|"Deduplicates read-only calls, blocks parallel write/read races"| TOOLS["Sandbox FS & Web Tools"]
-    B2 -->|"Structured recovery hints + loop_capped hard stop"| CHAIN
+    B1 -->|"Epoch ROI pruning + PatchedChatOpenAI cache_control projection"| LLM["LLM Provider (Qwen / DeepSeek / OpenAI-Compat)"]
+    OBS -->|"Distinguishes tool_transform vs provider_replica_miss + Client cache_read_tokens"| GW
+    B2 -. "Publishes stagnation advisories" .-> BB
+    B3 -->|"Deduplicates cross-subagent reads, blocks write/read races"| TOOLS["Sandbox FS & Web Tools"]
+    AUDIT -->|"Topological shards + atomic claim + pytest exit_code==0 gate"| CHAIN
 ```
 
 ---
@@ -28,9 +32,11 @@ flowchart TD
 | Component | Problem Found in Upstream / Live Runs | Engineering Solution |
 | --- | --- | --- |
 | **Upstream Bug #1** (`ToolErrorHandlingMiddleware`) | Appending `_TOOL_RESULT_CONTRACT` lazily on Turn 2 mutated `SystemMessage` at index `0`, busting the Turn-1 KV prefix cache on every tool-using run. | Inject contract on Turn 1 whenever `bool(request.tools)` is true; pure-chat runs stay untouched (`4 -> 0` busts, `-3.2%` cost; 0 regressions across 1,957 related upstream tests). |
-| **Module B1** (`deerflow-extension-cache-aware-context` + `TokenUsageMiddleware`) | Per-turn historical pruning destroys KV prefix cache (`+22.1%` billed cost despite `-59%` tokens under 10:1 cache discount); telemetry lacked root-cause bust attribution. | Standalone `deerflow-extension-api` plugin using ROI-amortized epoch compaction + adaptive runtime $p_{\text{hit}}$ ($\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1-\alpha)$) + `append_tool_transform` trail + live per-thread `status` telemetry; O(N) in-memory prefix-diffing & live economics ledger (`get_prompt_cache_summary`) in `TokenUsageMiddleware` separating `tool_transform:*` from `provider_replica_miss`. |
-| **Module B2** (`LoopDetectionMiddleware` v2) | Exact call-hash missed period-$k$ ping-pong loops and divergent commands hitting identical errors; collapsing all errors caused false positives on iterative bug fixes. | Edit-boundary concrete error signatures (`ImportError` -> `AssertionError` = progress), multi-tool error-bearing ping-pong detection, and Layer 1.5c consecutive identical-error stagnation resetting after any file edit or success. |
-| **Module B3** (`ToolResultCacheMiddleware`) | Lead + parallel subagents repeated identical read/search calls; live `qwen-plus` exposed a real parallel `[str_replace, read_file]` race where RAM cache beat disk write I/O. | Opt-in thread-scoped shared cache with URL/query/path normalization, TTL, conservative `bash` workspace invalidation, **pre+post double-invalidation + in-flight write barrier**, sync/async **Singleflight coalescing** (per-`(thread_id, key)` `threading.Event` / event-loop `asyncio.Future` with write-barrier abort & error isolation), and zero-I/O-hot-path VCR `record/replay` hook. |
+| **Module B1 + Explicit Breakpoints** (`deerflow-extension-cache-aware-context` + `PatchedChatOpenAI`) | Per-turn historical pruning destroys KV prefix cache (`+22.1%` billed cost despite `-59%` tokens under 10:1 cache discount); providers with explicit cache APIs needed non-invasive breakpoint hints. | Standalone `deerflow-extension-api` plugin using ROI-amortized epoch compaction + adaptive runtime $p_{\text{hit}}$ ($\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1-\alpha)$) + `append_tool_transform` trail + opt-in `emit_cache_breakpoints`; opt-in `ModelConfig.explicit_cache_breakpoints` projects `cache_control: {"type": "ephemeral"}` (max 4) onto outgoing `PatchedChatOpenAI` payload copies without mutating messages or checkpoints. |
+| **Runtime Lifecycle & Live Telemetry** (`TokenUsageMiddleware` + Gateway + `DeerFlowClient`) | Long-lived Gateway processes needed live cache economics visibility and deterministic per-thread memory reclamation; streaming SDK did not surface `cache_read_tokens`. | Extracted bounded process-shared `PromptCacheTelemetryStore`; wired `DELETE /api/threads/{thread_id}` best-effort cleanup for prompt-cache store, B3 tool cache, and subagent blackboard; added backward-compatible `GET /api/threads/{thread_id}/token-usage?include_cache_telemetry=true` and `DeerFlowClient.stream()` `cache_read_tokens` accounting. |
+| **Module B2 + Subagent Blackboard** (`LoopDetectionMiddleware` v2 + `SubagentBlackboardMiddleware`) | Exact call-hash missed period-$k$ ping-pong loops and divergent commands hitting identical errors; sibling subagents repeated unsolvable environment traps independently. | Edit-boundary concrete error signatures (`ImportError` -> `AssertionError` = progress), multi-tool error-bearing ping-pong detection, Layer 1.5c consecutive identical-error stagnation, and opt-in thread-scoped `SubagentFailureBlackboard` (`share_stagnation_advisories`) projecting deduplicated advisories as request-only trailing `HumanMessage(name="subagent_advisory")` (zero `SystemMessage` mutation, auto-invalidated after successful file writes). |
+| **Module B3 + Distributed Redis Backend** (`ToolResultCacheMiddleware` + `tool_result_cache_backend.py`) | Lead + parallel subagents repeated identical read/search calls; live `qwen-plus` exposed a real parallel `[str_replace, read_file]` race; horizontal multi-worker Gateways needed cross-process cache/barrier sharing. | Opt-in thread-scoped shared cache with URL/query/path normalization, TTL, conservative `bash` workspace invalidation, **pre+post double-invalidation + in-flight write barrier**, sync/async **Singleflight coalescing**, pluggable `InMemory` / **atomic Lua `RedisToolResultCacheBackend`** (fail-open, `asyncio.to_thread` async offload, secret-safe `release_policy_parameters()`), and zero-I/O-hot-path VCR `record/replay`. |
+| **Vertical Showcase** (`examples/deerflow-extension-repo-auditor`) | Needed an end-to-end Multi-Agent production showcase proving Extension-First isolation plus combined B1/B2/B3 + tiered-model orchestration. | Standalone zero-`deerflow.*`-import `deerflow-extension-api` package with Python AST dependency DAG planner + shared hot-file detection, SQLite WAL transactional board (`BEGIN IMMEDIATE` atomic claiming + `exit_code == 0 && passed_count > 0` verification gate), 5 `ModelTool`s + 2 `BackendAction`s, synced frontend docs snapshot, and Ubuntu `uv` wheel isolation CI (`27s` pass). |
 
 ---
 
@@ -50,7 +56,7 @@ flowchart TD
 | **B2 Stagnation Recall / FP Rate** | 66.7% (4/6) / 25.0% (1/4) | - | **100.0% (6/6) / 0.0% (0/4)** | **+33.3pt recall, 0 FP, -31.7% wasted execs** |
 | **B3 Tool Cache Hit Rate / Stale Reads** | 0.0% (0/30) / 0 | - | **40.0% (12/30, 100% redundant) / 0** | **100% stale-read safety** |
 
-### 2. Live DashScope `qwen-plus` Validation (Real API Calls & Real Billed Usage)
+### 2. Live DashScope `qwen-plus` Middleware Suite (8 Multi-Step Tasks)
 
 ![Live qwen-plus End-to-End Validation](../backend/scripts/benchmark/middleware_efficiency/results/charts/live_qwen_end_to_end.svg)
 
@@ -67,35 +73,60 @@ From `results/live-suite-v2.json` (total API spend **¥0.1074 CNY** across 8 mul
 | **T6 & T7: B3 Cross-Subagent + Write & Bash Safety** | 7/7 backend, 0 hits | **4/7 backend (42.9% hit), `0` stale reads**, VCR recorded | **-42.9% backend execs, 0 stale reads** |
 | **T8: Combined E2E (`B1+B2+B3`)** | 8 backend, ¥0.0077 | **5 backend (2 cache hits), ¥0.0074** | **-37.5% backend execs, -3.8% cost** |
 
+### 3. Multi-Agent Repo Audit & Repair 3-Arm E2E Ablation (`repo_audit_e2e.py`)
+
+5-module Python fixture repo (`core/config.py` shared hot file, 2 real bugs in `billing/calculator.py` & `shipping/rates.py`, downstream `checkout/pipeline.py`, unsolvable SDK trap `legacy_sync/adapter.py`) orchestrated with `deerflow-extension-repo-auditor` + full Module B middleware stack:
+
+**Offline deterministic 3-arm ablation (`results/repo-audit-e2e-offline.json`, real middlewares + real on-disk `pytest`):**
+
+| Arm | Model Routing | Backend Execs | B3 Hits (Coalesced) | B2 Trap Stop | Blackboard Shared | B1 Breakpoints | Disk `pytest` | Fixer FP | Simulated Cost | Delta |
+| --- | --- | ---: | ---: | :---: | ---: | :---: | :---: | :---: | ---: | --- |
+| `vanilla_qwen_plus` | All `qwen-plus` | 20 | 0 (0) | False | 0 | False | **PASS** | False | ¥0.017579 | Baseline |
+| `full_stack_qwen_plus` | All `qwen-plus` | 17 | **2 (2)** | **True** | **1** | **True** | **PASS** | False | ¥0.016830 | **-4.3%** |
+| `full_stack_tiered` | `qwen-plus` + `qwen-turbo` | 17 | **2 (2)** | **True** | **1** | **True** | **PASS** | False | **¥0.010073** | **-42.7%** |
+
+**Live DashScope 3-arm ablation (`results/repo-audit-e2e-live.json`, real DashScope API + real on-disk `pytest`):**
+
+| Arm | Model Routing | Latency | `read_file` Backend (Total) | B3 Cache Hits | Real Input / Cache / Output Tokens | Disk `pytest` (Board) | Fixer FP | Real Bill (CNY) | Delta |
+| --- | --- | ---: | ---: | ---: | ---: | :---: | :---: | ---: | --- |
+| `vanilla_qwen_plus` | All `qwen-plus` | 38.49s | 9 (12) | 0 (0.0%) | 11,323 / 6,016 / 985 | **PASS (2/2)** | False | ¥0.007178 | Baseline |
+| `full_stack_qwen_plus` | All `qwen-plus` | 31.12s (**-19.1%**) | **5 (8)** | **4 (44.4%)** | 10,981 / 4,800 / 747 | **PASS (2/2)** | False | ¥0.007207 | +0.4% |
+| `full_stack_tiered` | `qwen-plus` Fixer + `qwen-flash` Explorers | **26.87s (-30.2%)** | **5 (8)** | **4 (44.4%)** | 10,981 / 4,480 / 706 | **PASS (2/2)** | False | **¥0.004484** | **-37.5%** |
+
 ---
 
 ## Honest Engineering Boundaries
 
 1. **Short-Horizon Amortization Floor**: Under DeepSeek's 10:1 cache discount ($\alpha = 0.1$), compacting with fewer than ~10 remaining turns cannot repay the one-time prefix rebuild penalty (verified on our 12-16 turn dataset where `cache_aware_epoch` was `+1.5%` vs vanilla, before turning into `-14.4%` on 32-40 turn trajectories).
-2. **Implicit vs Sticky Provider Caching**: DashScope's implicit cache exhibits multi-replica cold misses even on append-only prompts (observed `provider_replica_miss` on live `qwen-plus`), motivating our adaptive $\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1-\alpha)$ model.
+2. **Implicit vs Sticky Provider Caching**: DashScope's implicit cache exhibits multi-replica cold misses even on append-only prompts (observed 3 live `provider_replica_miss` events with `diverged_idx=None` during `repo_audit_e2e --mode live`, dropping hit rate from `64.6%` to `0.0%`/`10.7%`), motivating our adaptive $\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1-\alpha)$ model.
+3. **Short-Prefix Explicit `cache_control` Trade-off**: Live DashScope testing showed that attaching explicit `cache_control: {"type": "ephemeral"}` onto a ~50-token system prompt (< 1,024-token explicit minimum) switched DashScope out of implicit caching and dropped `cache_read_tokens` from `5,824` to `2,904`. Consequently, `ModelConfig.explicit_cache_breakpoints` is intentionally **opt-in (`False` by default)** for Anthropic/Bedrock/OpenRouter or long-prefix (≥ 1,024 tokens) profiles.
+4. **Least-Privilege Role Boundaries Unlock B3 Caching**: Giving read-only Explorers `bash` caused Qwen to batch `read_file` + `bash(pytest)` concurrently, correctly triggering B3's fail-closed workspace write barrier (`0%` hit rate). Scoping Explorers to read-only `[read_file]` and reserving `str_replace` + `bash` for Fixer immediately unlocked **44.4% B3 hit rate** (`9 -> 5` backend reads) with `0` stale reads.
 
 ---
 
-## Quick Reproduction
+## Quick Reproduction & CI Verification
+
+GitHub Actions [`Module B CI`](https://github.com/LI123777/deer-flow/actions/workflows/module-b-ci.yml) runs on every push to `feat/middleware-efficiency` (latest run `#49459923611`: **Success in 1m 3s**, covering both `Module B Suite & Lint` and `Standalone Extension Wheel & Isolation Check` via Ubuntu + `uv 0.11.1`).
 
 ```bash
-# 1. Core CI, extension package CI, contracts, middlewares, and offline benchmark tests
-python backend/.venv/Scripts/venv_python.py --chdir-backend -m pytest \
-  tests/test_extension_package_ci.py tests/test_extension_api_surface.py \
-  tests/test_extension_host_contracts.py tests/test_tool_result_model_view.py \
-  tests/test_loop_detection_middleware.py tests/test_loop_detection_result_progress.py \
-  tests/test_loop_detection_config.py tests/test_loop_detection_stop_reason.py \
-  tests/test_tool_result_cache_middleware.py tests/test_token_usage_middleware.py \
-  tests/test_middleware_release_policy.py tests/test_harness_boundary.py \
-  tests/test_bench_middleware_efficiency.py \
-  ../examples/deerflow-extension-cache-aware-context/tests/test_cache_aware_context.py -q
+# 1. Unified Phase 1-5 regression, extension contracts, static blocking_io, and offline benchmark tests (740 passed)
+cd backend
+PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor" \
+  pytest -q tests/test_tool_result_model_view.py tests/test_patched_openai.py tests/test_model_factory.py \
+  tests/test_loop_detection_middleware.py tests/test_loop_detection_config.py tests/test_loop_detection_result_progress.py \
+  tests/test_tool_result_cache_middleware.py tests/test_token_usage_middleware.py tests/test_thread_token_usage.py \
+  tests/test_client_stream_usage.py tests/test_gateway_runtime_cleanup.py tests/test_extension_host_contracts.py \
+  tests/test_extension_documentation.py tests/test_extension_package_ci.py tests/test_extension_api_surface.py \
+  tests/test_middleware_release_policy.py tests/test_ci_uv_version_pin.py tests/test_typesafe_config.py \
+  tests/test_detect_blocking_io_static.py tests/test_harness_boundary.py tests/test_bench_middleware_efficiency.py \
+  ../examples/deerflow-extension-cache-aware-context/tests/test_cache_aware_context.py \
+  ../examples/deerflow-extension-repo-auditor/tests/test_repo_auditor.py
 
-# 2. Re-run offline long-horizon benchmark & re-render SVG charts (zero API cost)
-python backend/.venv/Scripts/venv_python.py --chdir-backend -m scripts.benchmark.middleware_efficiency \
-  --label v4-long-horizon --enable-b1-cache-aware --enable-b3-cache --pricing deepseek
-python backend/.venv/Scripts/venv_python.py --chdir-backend -m scripts.benchmark.middleware_efficiency.render_charts
+# 2. Re-run deterministic 3-arm Multi-Agent Repo Audit ablation (zero API cost)
+PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor" \
+  python -m scripts.benchmark.middleware_efficiency.repo_audit_e2e --mode offline
 
-# 3. Re-run 8-task live Qwen suite (requires DASHSCOPE_API_KEY in .env, ~¥0.11 total)
-python backend/.venv/Scripts/venv_python.py --chdir-backend -m scripts.benchmark.middleware_efficiency.live_suite_v2 \
-  --model qwen-plus
+# 3. Re-run live DashScope 3-arm Multi-Agent Repo Audit ablation (requires DASHSCOPE_API_KEY in .env, ~¥0.02)
+PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor" \
+  python -m scripts.benchmark.middleware_efficiency.repo_audit_e2e --mode live --lead-model qwen-plus --explorer-model qwen-flash
 ```

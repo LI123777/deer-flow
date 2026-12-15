@@ -1,19 +1,20 @@
-# DeerFlow Module B 面试 15 问深挖攻防手册与中英文简历模板
+# DeerFlow 2.0 工程改造与 Multi-Agent 落地：面试 20 问深挖攻防手册与中英文简历模板
 
-> 本手册基于 `bytedance/deer-flow`（harness `2.3.0.dev0`，base `56370da54a5c`）源码改造与真实离线/在线实测数据编写，供 AI 应用开发 / Agent 工程实习面试复盘使用。
+> 本手册基于 `LI123777/deer-flow`（分支 `feat/middleware-efficiency`，基于 `bytedance/deer-flow` harness `2.3.0.dev0` / base `56370da54a5c`）完整源码改造、740+ 项自动化回归与离线/真机 DashScope（`qwen-plus` / `qwen-flash`）实测数据编写，供 AI 应用开发 / Agent 基础设施工程师面试复盘使用。
 
 ---
 
 ## 一、项目 30 秒电梯演讲（面试开场白）
 
-我在字节开源的 **DeerFlow 2.0（LangGraph + 多 Agent 运行时）** 上，针对长程多步 Agent 的成本失控与执行停滞问题，做了三个深度改造并构建了离线+千问真实 API 的端到端评测闭环：
-1. **Prompt-Cache 治理（Bug 修复 + B1 扩展）**：先挖出并修复了上游 `ToolErrorHandlingMiddleware` 在第 2 轮追加系统消息导致 KV 前缀缓存击穿的真实缺陷；随后严格遵循 Extension-First 原则，实现了基于摊销 ROI 公式与运行时缓存命中率 $p_{\text{hit}}$ 自适应的 Epoch 分批裁剪扩展，并在 `TokenUsageMiddleware` 侧补齐了消息级前缀 Diff 归因（能区分“哪个中间件改写了前缀”与“云端多副本冷启动未命中”）。
-2. **多层停滞检测升级（B2）**：解决原生精确哈希漏检交替乒乓与发散命令同错停滞、以及迭代调试误报的问题，离线召回 66.7% -> 100%、误报 25% -> 0%，真实 `qwen-plus` 停滞陷阱任务工具调用降 54.5%、费用降 70.9%、耗时降 64.0%。
-3. **跨子 Agent 只读工具缓存与并发写屏障（B3）**：解决 Lead 与并行 Subagent 重复读取与搜索浪费；在真实 `qwen-plus` 实测中主动暴露并修复了并行 `[str_replace, read_file]` 工具批次的读写竞态，引入写前+写后双重失效与在途写屏障，实现跨子 Agent 重复读 100% 命中且 0 脏读。
+我在字节开源的 **DeerFlow 2.0（LangGraph + 多 Agent 运行时）** 上，围绕长程多步 Agent 的**成本治理、并发可靠性、跨 Subagent 协同与垂直业务落地**做了四层深度改造，并构建了离线确定性 + 真机千问 API + GitHub Actions 隔离构建的全链路闭环：
+1. **Prompt-Cache 治理与全链路遥测（Bug 修复 + B1 扩展 + Gateway 闭环）**：先挖出并修复了上游 `ToolErrorHandlingMiddleware` 第 2 轮改写 `SystemMessage` 引发的 KV 缓存击穿；基于 `deerflow-extension-api` 实现 ROI 摊销 Epoch 分批裁剪与运行时 $p_{\text{hit}}$ 自适应扩展，并补齐 `PatchedChatOpenAI` 非侵入式显式 `cache_control` 断点投影、进程共享 `PromptCacheTelemetryStore`、Gateway `token-usage` 实时查询 / `DELETE /threads/{id}` 线程级回收与 `DeerFlowClient.stream()` `cache_read_tokens` 统计。
+2. **多层停滞检测与跨 Subagent 失败经验黑板（B2）**：升级 `LoopDetectionMiddleware` 支持写边界异常类进度识别、多工具乒乓循环与发散命令同错停滞（离线召回 66.7% -> 100%、误报 25% -> 0%，真机停滞任务费用降 70.9%）；新增线程级 `SubagentFailureBlackboard`，通过尾部请求级 `HumanMessage` 将停滞教训共享给兄弟 Subagent（零 `SystemMessage` 漂移、写文件后自动失效）。
+3. **分布式并发工具缓存与写屏障（B3）**：针对并行 `[str_replace, read_file]` 实测竞态，在 `ToolResultCacheMiddleware` 实现写前+写后双重失效、在途写屏障、同步/异步 Singleflight 合并与零热路径 I/O 的 VCR 录制回放；进一步抽离可插拔后端协议，实现基于 6 段原子 Lua 脚本的 `RedisToolResultCacheBackend`（fail-open 降级 + `asyncio.to_thread` 非阻塞卸载）。
+4. **Extension-First 垂直标杆落地与三臂真机消融（`repo-auditor`）**：独立开发零 `deerflow.*` 内部导入的 `deerflow-extension-repo-auditor` 扩展包（Python AST 依赖图分层 + 共享热点文件识别 + SQLite WAL 事务看板与 `exit_code == 0` 强验证门禁），GitHub Actions Ubuntu + `uv` 隔离 wheel 构建 27s 一次通过；真机 DashScope 三臂消融（`qwen-plus` Fixer + `qwen-flash` 并行只读 Explorers）实现 **44.4% B3 缓存命中、-30.2% 耗时、-37.5% 真实账单**且磁盘实跑 `pytest` 100% 通过。
 
 ---
 
-## 二、面试高频 15 问攻防要点
+## 二、面试高频 20 问攻防要点
 
 ### Q1. 为什么在原版已有 `ToolOutputBudgetMiddleware` 和 `SummarizationMiddleware` 的情况下，还要做 B1 前缀缓存感知裁剪？
 - **要点**：原版 `ToolOutputBudgetMiddleware` 的 `elide_superseded_writes` 因为改写历史消息前缀会导致 KV Cache 失效（上游 `#7319`）默认关闭；而 `SummarizationMiddleware` 是触发上限后全量摘要重写，属于兜底压缩。中间地带如果做朴素逐轮裁剪（每轮把刚滑出窗口的一条旧输出截短），会导致**每轮都在重建最近保留窗口的 KV Cache**。
@@ -24,7 +25,7 @@
 - **诚实边界（极大加分点）**：在 DeepSeek 10:1 价差（$\alpha = 0.1$）下，缓存命中的边际成本只有重建惩罚的 1/9，所以**当剩余对话轮数不足约 10 轮时，裁剪在数学上必然回不了本**。我们的 12-16 轮短轨迹实测验证了这一边界（当时 epoch 臂比 vanilla 略高 1.5%），而在 32-40 轮长程任务上立即转正并大幅省钱（−14.4%）。短窗口下 ROI 门控拒绝裁剪本身就是正确行为。
 
 ### Q3. 你在千问 `qwen-plus` 真实 API 上测到了什么反直觉现象？怎么转化为架构改进的？
-- **现象**：在 10 轮真实 `qwen-plus` 消融中，`cache_aware_epoch` 较 `vanilla` 降费 **−27.8%**，且 Epoch 压缩后第 8、9 轮实测命中率高达 **99.2% / 98.9%**；但我们也诚实观察到，即便是字节 100% 不变的 `vanilla_baseline`，在千问隐式缓存模式下第 2-6 轮仍出现 0 命中（整体命中率 33.9%），原因是云端推理集群多副本负载均衡导致的非粘性冷启动。
+- **现象**：在 10 轮真实 `qwen-plus` 消融中，`cache_aware_epoch` 较 `vanilla` 降费 **−27.8%**，且 Epoch 压缩后第 8、9 轮实测命中率高达 **99.2% / 98.9%**；但我们也诚实观察到，即便是字节 100% 不变的 `vanilla_baseline`，在千问隐式缓存模式下第 2-6 轮仍出现 0 命中（整体命中率 33.9%），且在最新 `repo_audit_e2e --mode live` 中 `TokenUsageMiddleware` 再次现场捕获 3 次 `provider_replica_miss`（`hit_rate` 从 `64.6%` 骤降至 `0.0%`/`10.7%`，但 `diverged_idx=None`），原因是云端推理集群多副本负载均衡导致的非粘性冷启动。
 - **架构演进**：我们由此推导出**有效折扣模型** $\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1 - \alpha)$，并在 `CacheAwareOptions` 中落地了 `adaptive_stickiness=True`（跳过第 1 轮冷启动，滑动观测最近暖轮的实际命中率 $p_{\text{hit}}$）：对 DeepSeek/Anthropic/显式断点等高粘性供应商自动拉长周期护前缀，对多副本非粘性供应商自动放宽裁剪门槛。同时在 `TokenUsageMiddleware` 里加入前缀指纹 Diff，能明确区分 `"tool_transform:..."`（代码 Bug）和 `"provider_replica_miss"`（云端副本抖动）。
 
 ### Q4. 上游 Bug #1（Turn-2 系统消息缓存击穿）是怎么发现的？修复有什么边界？
@@ -33,7 +34,7 @@
 
 ### Q5. 为什么 B1 要做成独立扩展包（`deerflow-extension-cache-aware-context`），而不是直接写死进 `deerflow-harness`？
 - DeerFlow 的 `AGENTS.md` 明确规定了 **Extension-First 原则**：实验性或策略型上下文治理能力不得耦合宿主内部模块，必须通过 `deerflow-extension-api` 契约注册。
-- 我们在实现中做到了**零 `deerflow.*` 内部导入**：通过 `deerflow_extension_api.append_tool_transform` 写入标准 `deerflow_tool_transforms`（含 `source_sha256`），保证宿主的 `LoopDetectionMiddleware` 和回执观察者能穿透占位符识别原始结果；同时补齐 `pyproject.toml` 的 `dev` 依赖并通过了 `test_extension_package_ci.py` 与真实宿主 `load_extensions()` / `compose_with_extensions()` 验证。
+- 我们在实现中做到了**零 `deerflow.*` 内部导入**：通过 `deerflow_extension_api.append_tool_transform` 写入标准 `deerflow_tool_transforms`（含 `source_sha256`），保证宿主的 `LoopDetectionMiddleware` 和回执观察者能穿透占位符识别原始结果；同时补齐 `pyproject.toml` 的 `dev` 依赖并通过了 `test_extension_package_ci.py` 与 GitHub Actions 上 `scripts/check_extension.py` 的真实 wheel 构建隔离验证。
 
 ### Q6. `TokenUsageMiddleware` 的前缀指纹 Diff 会不会拖慢热路径或违反 `blocking_io` 门禁？
 - 不会。前缀 Diff 全程纯内存计算：对每条消息做确定性 JSON 规范化 + SHA-256 截断 16 位 hex，复杂度 $O(N)$，通常耗时 < 0.2ms；历史前缀缓存使用 `threading.Lock` 保护的有界 LRU（`max_tracked_runs=100`），与 `LoopDetectionMiddleware` 保持一致的 `(thread_id, run_id)` 隔离与 `reset(thread_id)` 生命周期，零文件/网络 I/O。
@@ -67,29 +68,65 @@
 - `record` 模式下，热路径 `wrap_tool_call` / `awrap_tool_call` 仅向受锁保护的内存字典写入深拷贝，绝不在异步协程中写文件，而是由评测脚本在 run 结束后显式调用 `flush_vcr()` 落盘；
 - `replay` 模式下，在中间件 `__init__` 初始化阶段一次性加载 JSON 磁带到内存，运行期纯内存查表并盖上 `append_tool_transform(..., "vcr_replay")` 标记。
 
-### Q13. 如果线上面对上万并发线程，`ToolResultCacheStore` 和 `TokenUsageMiddleware` 会不会 OOM？
-- 两个组件都采用有界 LRU（`OrderedDict` + `move_to_end` + 超限 `popitem(last=False)`），受 `max_tracked_threads`（默认 100）、`max_entries_per_thread`（默认 128）和 `max_entry_chars`（默认 100KB）三重上限约束；单线程缓存内存上界可控，且均暴露 `reset(thread_id)` 供 Gateway 会话释放时主动回收。
+### Q13. 如果线上面对上万并发线程，`ToolResultCacheStore`、`PromptCacheTelemetryStore` 和 `SubagentFailureBlackboard` 会不会 OOM？
+- 三个组件全部采用有界 LRU（`OrderedDict` + `move_to_end` + 超限 `popitem(last=False)`），并配套三重边界（线程数上限、单线程条目上限、单条内容字节上限），**且全部已接入 Gateway `DELETE /api/threads/{thread_id}` 的 `_delete_thread_data_with_reservation()` 清理钩子**（best-effort 同步释放），确保长驻 Gateway 进程既不会无限增长也能在会话删除时立刻归还内存。
 
 ### Q14. 你的中间件如何保证变更对线上发布可审计、可追溯？
-- 遵守 DeerFlow 的 `release_policy_parameters()` 契约：所有带行为阈值的中间件（`LoopDetectionMiddleware`、`ToolResultCacheMiddleware`、`CacheAwareContextMiddleware`）均返回 JSON 安全的确定性参数字典，通过 `canonical_hash()` 校验（纳入 `test_middleware_release_policy.py`），任意阈值变更都能被发布系统检测为策略版本变化。
+- 遵守 DeerFlow 的 `release_policy_parameters()` 契约：所有带行为阈值的中间件（`LoopDetectionMiddleware`、`ToolResultCacheMiddleware`、`SubagentBlackboardMiddleware`、`CacheAwareContextMiddleware`）均返回 JSON 安全的确定性参数字典，通过 `canonical_hash()` 校验（纳入 `test_middleware_release_policy.py`）；特别注意 `ToolResultCacheMiddleware` 只暴露 `backend` 类型而**绝不将含密码的 `redis_url` 泄露进发布策略哈希**。
 
-### Q15. 如果再给你 1 个月继续深挖 DeerFlow，下一步最有价值的演进方向是什么？
-1. **显式 Prompt-Cache 断点（`cache_control: {"type": "ephemeral"}`）**：对 Anthropic / 阿里云百炼显式缓存模式，在 Epoch 压缩点后自动注入断点，进一步消除多副本隐式缓存的冷启动抖动；
-2. **语义近似工具缓存（Semantic Read Cache）**：对 `web_search` 在精确归一化键之外增加轻量 Embedding/BM25 相似度召回 + 高阈值复核；
-3. **分布式多实例共享缓存后端**：把 `ToolResultCacheStore` 抽象为接口，支持 Redis 后端以便多 Worker Gateway 横向扩容时共享线程级缓存与 epoch 失效。
+### Q15. 显式 Prompt-Cache 断点（`cache_control: {"type": "ephemeral"}`）如何做到不污染 Checkpoint，你在真机上还踩到了什么反直觉的坑？
+- **非侵入式双层解耦设计**：
+  1. 扩展层 `CacheAwareContextMiddleware`（opt-in `emit_cache_breakpoints=True`）在 Epoch 压缩完成后，只在稳定边界消息的 `additional_kwargs["deerflow_cache_breakpoint"] = True` 打标，并在下一次 Epoch 自动清理过期断点；
+  2. 模型层 `PatchedChatOpenAI._get_request_payload()`（受 `ModelConfig.explicit_cache_breakpoints` 开关控制，不支持该字段的模型类由 `models/factory.py` 自动剥离）仅在发往 Provider 的 **payload 副本**上将首条 System 消息与最近打标消息投影为 `cache_control: {"type": "ephemeral"}`（上限 4 个断点），内存消息对象与 LangGraph Checkpoint 保持纯文本原样，完全避免跨模型回放不兼容。
+- **真机 DashScope 实测反例（极大加分点）**：我们在真机压测中发现，对只有 ~50 token 的短 System Prompt 开启 `explicit_cache_breakpoints=True` 时，DashScope 切入显式缓存路径（要求前缀 ≥ 1,024 tokens）反而使隐式缓存命中从 `5,824` 骤降至 `2,904` tokens！这从实证层面证明了 `ModelConfig.explicit_cache_breakpoints` **必须默认关闭（opt-in）**，仅针对 Anthropic/Bedrock/OpenRouter 或长前缀（≥ 1,024 tokens）配置开启。
+
+### Q16. 多 Worker Gateway 横向扩容时，`ToolResultCacheMiddleware` 的分布式 Redis 后端如何保证写屏障与版本失效的原子性？
+- 抽离 `ToolResultCacheBackend` 协议并实现 `RedisToolResultCacheBackend`（`tool_result_cache_backend.py`），将 `GET`、`PUT`、`BEGIN_FILE_WRITE`、`END_FILE_WRITE`、`BEGIN_WS_WRITE`、`END_WS_WRITE` 全部封装为 **6 段服务端原子 Lua 脚本**，在单个 Redis 事务步内同时校验 `active_ws_writes`、`active_file_writes`、`file_epoch`、`workspace_epoch` 与条目读写，避免多 Worker 间 `GET -> INCR -> SET` 的网络往返竞态。
+- **工程健壮性**：
+  1. 任何 Redis 连接超时或命令异常统一 **fail-open** 降级直通底层工具，绝不阻断 Agent 执行；
+  2. 在异步路径 `awrap_tool_call` 中通过 `asyncio.to_thread` 卸载同步 Redis 客户端调用，满足 `blocking_io` 零阻塞事件循环门禁；
+  3. 单元测试通过实现完整 Lua 语义的 `_FakeAtomicRedis` 验证了跨 Worker 命中、在途写屏障防脏读、文件/工作区版本失效与断连 fail-open 降级。
+
+### Q17. 跨 Subagent 失败经验黑板（`SubagentFailureBlackboard`）如何做到“兄弟子 Agent 少踩坑”又不破坏 Prompt KV Cache？
+- **痛点**：并行 Subagent 各自独立探测环境（如缺失内部私有 SDK `internal_erp_connector`），传统做法往 `SystemMessage` 注入经验会立刻击穿所有兄弟 Subagent 的第 0 条系统前缀 KV Cache。
+- **解法**：
+  1. 当 `LoopDetectionConfig.share_stagnation_advisories=True` 时，B2 停滞检测触发后将结构化 `FailureAdvisory` 发布到线程级有界黑板（按 `(tool_name, error_signature)` 去重，对 `bash`/`bash_tool` 合并发散命令避免上下文膨胀）；
+  2. `SubagentBlackboardMiddleware` 仅在 `wrap_model_call` / `awrap_model_call` 时，在**请求末尾追加临时 `HumanMessage(name="subagent_advisory")`**（不改写 `SystemMessage`，不写入持久化状态）；
+  3. 一旦任意 Subagent 成功执行 `write_file`/`str_replace`，黑板自动失效同工作区旧提示，防止“过时失败提示”误导后续修复。
+
+### Q18. 为什么选择 Extension-First 独立包落地 `deerflow-extension-repo-auditor`？它的 Multi-Agent 编排与防重复机制怎么设计？
+- **为什么独立扩展**：严格遵循 DeerFlow 2.0 架构边界——业务域编排不污染 `deerflow-harness` 内核，`examples/deerflow-extension-repo-auditor` 仅依赖 `deerflow-extension-api`（零 `deerflow.*` 导入），并已接入前端 `bundled-documentation.json` 快照与 GitHub Actions `extension-package-isolation` Job（Ubuntu + `uv 0.11.1` 下 27s 完成 wheel 构建、契约校验与独立 `uv venv` 单测）。
+- **核心架构**：
+  1. **静态拓扑规划（`scanner.py`）**：用 Python `ast` 解析跨模块导入构建 DAG 拓扑分层，自动识别被多模块共享读取的热点文件（如 `core/config.py`，供 B3 缓存最大化命中），并为不同阶段推荐分层模型档位（Explorer 轻模型 / Fixer 强模型），同时严格拦截路径穿越。
+  2. **事务型并发看板（`board.py`）**：基于 SQLite WAL 模式持久化缺陷项，通过 `BEGIN IMMEDIATE` 原子认领（`claim_audit_item`）保证多并发 Fixer 不会重复修复同一缺陷；并通过 `user_id + thread_id` 强制租户隔离。
+  3. **不可伪造的验证门禁**：`submit_fix_verification` 强制校验 `exit_code == 0` 且 `passed_count > 0 && failed_count == 0`，杜绝模型口头声称“已修好”却未过单测的幻觉；所有 SQLite/AST I/O 均在 `asyncio.to_thread` 中执行。
+
+### Q19. 讲一下三臂 Multi-Agent 端到端消融中，为什么真机首次跑出 B3 命中率 0%，收敛权限后立刻飙升到 44.4%？
+- **实测复盘**：在 `repo_audit_e2e.py --mode live` 首次试跑中，我们把 `[read_file, str_replace, bash]` 全量工具交给了并行 Explorer；Qwen 在第一轮直接并行发出 `[read_file("core/config.py"), read_file("billing/calculator.py"), bash("pytest ...")]`。由于 `bash` 属于工作区写工具，B3 的 **fail-closed 写屏障**立刻生效并递增 `workspace_epoch`，把并发读与跨 Subagent 缓存全部清空（命中率 0%）。
+- **架构收敛**：按最小权限原则将并行 Explorer 收敛为**严格只读（仅 `read_file`）**，仅把 `str_replace` 与 `bash(pytest)` 授予 Fixer 后：
+  - `read_file` 后端执行从 **9 → 5（-44.4%，4 次真实跨 Subagent 命中）**，总工具执行 **12 → 8（-33.3%）**；
+  - 结合 `qwen-plus`（Fixer）+ `qwen-flash`（并行只读 Explorers）分级路由，端到端延迟从 **38.49s → 26.87s（-30.2%）**，真实账单从 **¥0.007178 → ¥0.004484（-37.5%）**，磁盘实跑 `pytest` 100% PASS、0 Fixer 误杀、0 脏读。
+- **面试价值**：这个案例直接证明了“**Multi-Agent 能力最小权限隔离不仅是安全边界，更是工具缓存与并发性能的决定性前提**”。
+
+### Q20. 长驻 Gateway 进程下，端到端缓存可观测性与内存生命周期闭环是如何落地的？
+- **全链路打通**：
+  1. `TokenUsageMiddleware.from_shared_store()` 将 Lead Agent 接入进程级有界 `PromptCacheTelemetryStore`；
+  2. Gateway `GET /api/threads/{thread_id}/token-usage` 新增 `include_cache_telemetry` 查询参数，通过 `response_model_exclude_unset=True` 向后兼容透出实时 `prompt_cache_economics` 与 `tool_result_cache` 命中统计；
+  3. `DeerFlowClient.stream()` 精确归集 `input_token_details.cache_read`（不与 `input_tokens` 重复累加）并在 `end` 事件透出 `cache_read_tokens`；
+  4. Gateway `DELETE /api/threads/{thread_id}` 的 `_delete_thread_data_with_reservation()` 以 best-effort 同步调用三处 `reset_shared_*` 清理钩子，彻底闭合内存生命周期。
 
 ---
 
 ## 三、中英文简历 STAR 模板（可直接复制）
 
 ### 中文版
-> **DeerFlow 2.0 运行时上下文与可靠性中间件增强（基于 `bytedance/deer-flow` 二次开发）** | *Python / LangGraph / Pydantic / Qwen / DeepSeek*
-> - **根因定位与上游缺陷修复**：深入剖析 `deerflow-harness` 30+ 层中间件执行契约，定位并修复 `ToolErrorHandlingMiddleware` 在第 2 轮追加系统消息引发的 KV Prefix Cache 必发击穿（离线基线击穿 `4 -> 0`，单链降本 3.2%，通过 1,957 项关联上游测试零回归验证）。
-> - **前缀缓存感知裁剪扩展与归因观测（Extension-First）**：基于 `deerflow-extension-api` 独立实现零外部付费依赖的 Epoch 分批裁剪插件（支持运行时观测命中率 $p_{\text{hit}}$ 自适应调整有效折扣 $\alpha_{\text{eff}} = 1 - p_{\text{hit}}(1-\alpha)$），并在 `TokenUsageMiddleware` 补齐 O(N) 内存态前缀指纹 Diff 归因（区分中间件改写与云端多副本冷启动）；在 12-40 轮长程基准中较默认基线降费 **−14.4%（DeepSeek）/ −27.0%（Qwen）**、较逐轮裁剪降费 **−29.9%**（Token **−45.6%**）；真实 `qwen-plus` 10 轮实测降费 **−27.8%**、压缩后命中率达 **99.2%**。
-> - **多层停滞检测与跨子 Agent 并发工具缓存**：升级 `LoopDetectionMiddleware` 支持写边界异常类进度识别、多工具乒乓循环与发散命令同错停滞拦截（离线召回 **66.7% -> 100%**、误报 **25% -> 0%**；真实 `qwen-plus` 停滞任务工具执行 **−54.5%**、费用 **−70.9%**、耗时 **−64.0%**，双 Bug 真实调试 **0 误报**）；新增线程级 `ToolResultCacheMiddleware` 与 VCR 回放钩子，针对实测发现的并行 `[str_replace, read_file]` 批次竞态实现写前+写后双重失效与在途写屏障，跨子 Agent 重复读 **100% 命中且 0 脏读**。
+> **DeerFlow 2.0 运行时上下文治理、分布式中间件与 Multi-Agent 代码审计扩展（基于 `bytedance/deer-flow` 二次开发）** | *Python / LangGraph / Redis Lua / SQLite WAL / Qwen / DeepSeek*
+> - **KV 前缀缓存治理与全链路遥测闭环**：定位并修复 `ToolErrorHandlingMiddleware` 第 2 轮改写系统消息导致的 KV 缓存必发击穿（击穿 `4 -> 0`，单链降本 3.2%，通过 1,957 项关联上游测试零回归）；遵循 Extension-First 独立实现零宿主依赖的 Epoch 摊销裁剪与自适应 $p_{\text{hit}}$ 扩展，并落地 `PatchedChatOpenAI` 非侵入式显式 `cache_control` 断点投影、共享 `PromptCacheTelemetryStore`、Gateway 删线程内存回收与实时缓存账单接口；离线长程基准降费 **−14.4%（DeepSeek）/ −27.0%（Qwen）**（较逐轮裁剪 **−29.9%**、Token **−45.6%**），真机 `qwen-plus` 10 轮实测降费 **−27.8%**、压缩后命中率达 **99.2%**。
+> - **多层停滞熔断、跨 Subagent 黑板与分布式并发工具缓存**：升级 `LoopDetectionMiddleware` 支持写边界异常进度、多工具乒乓循环与发散命令同错停滞（离线召回 **66.7% -> 100%**、误报 **25% -> 0%**；真机停滞任务费用 **−70.9%**、耗时 **−64.0%**），并新增线程级 `SubagentFailureBlackboard` 通过尾部临时 `HumanMessage` 共享停滞经验（零 `SystemMessage` 漂移）；新增 `ToolResultCacheMiddleware` 写前+写后在途写屏障（修复实测并行 `[str_replace, read_file]` 脏读竞态）、同步/异步 Singleflight 合并、零热路径 I/O VCR 及 6 段原子 Lua 脚本 `RedisToolResultCacheBackend`（fail-open + `asyncio.to_thread`）。
+> - **Extension-First Multi-Agent 标杆落地与三臂真机消融**：独立研发零 `deerflow.*` 导入的 `deerflow-extension-repo-auditor` 扩展包（Python AST 依赖 DAG 拓扑规划 + SQLite WAL `BEGIN IMMEDIATE` 原子认领 + `exit_code == 0` 测试门禁），通过 GitHub Actions Ubuntu + `uv` 隔离 wheel 构建与 740 项回归测试全绿；在三臂真机 DashScope 消融（`qwen-plus` Fixer + `qwen-flash` 只读 Explorers）中实现 **44.4% B3 跨子 Agent 读缓存命中**、端到端耗时 **−30.2%**、真实账单 **−37.5%** 且 100% 磁盘实测 `pytest` 通过。
 
 ### English Version
-> **DeerFlow 2.0 Runtime Context Governance & Reliability Middleware Suite (Fork of `bytedance/deer-flow`)** | *Python, LangGraph, Pydantic, Qwen/DeepSeek*
-> - **KV Prefix-Cache Fix & Attribution**: Diagnosed and fixed a Turn-2 `SystemMessage` mutation in `ToolErrorHandlingMiddleware` that busted prompt KV caches on every tool-using run (`4 -> 0` busts, verified across 1,957 related upstream tests with 0 regressions); extended `TokenUsageMiddleware` with bounded in-memory prefix-fingerprint diffing to distinguish middleware-induced transforms from cloud `provider_replica_miss` events.
-> - **Cache-Aware Epoch Pruning Extension (Extension-First)**: Built a zero-host-dependency `deerflow-extension-api` plugin using ROI-amortized epoch compaction with adaptive runtime cache-stickiness $p_{\text{hit}}$ estimation; cut effective billed cost by **14.4% (DeepSeek) / 27.0% (Qwen)** vs vanilla (**29.9%** vs naive per-turn pruning, **−45.6%** input tokens) on 12-40 turn long-horizon benchmarks, and **−27.8%** on live `qwen-plus` runs (up to **99.2%** post-epoch cache hit rate).
-> - **Stagnation Detection & Concurrent Tool Cache**: Upgraded `LoopDetectionMiddleware` with edit-boundary error-class progress awareness, period-$k$ ping-pong cycle detection, and divergent-command identical-error stagnation (**100%** recall, **0%** FP offline; **−54.5%** tool calls, **−70.9%** cost, **−64.0%** latency on live `qwen-plus` traps); implemented thread-scoped `ToolResultCacheMiddleware` with a pre+post in-flight write barrier preventing parallel `[str_replace, read_file]` races (**100%** cross-subagent read dedup, **0** stale reads) and offline VCR record/replay.
+> **DeerFlow 2.0 Runtime Context Governance, Distributed Middleware Suite & Multi-Agent Repo Auditor (Fork of `bytedance/deer-flow`)** | *Python, LangGraph, Redis Lua, SQLite WAL, Qwen/DeepSeek*
+> - **KV Prompt-Cache Governance & End-to-End Telemetry**: Diagnosed and fixed a Turn-2 `SystemMessage` mutation in `ToolErrorHandlingMiddleware` (`4 -> 0` cache busts, 0 regressions across 1,957 upstream tests); built a zero-host-dependency `deerflow-extension-api` plugin for ROI-amortized epoch compaction with adaptive $p_{\text{hit}}$, non-invasive `PatchedChatOpenAI` opt-in `cache_control` breakpoint projection, shared `PromptCacheTelemetryStore`, Gateway `DELETE /threads/{id}` memory reclamation + live `token-usage` cache telemetry, and `DeerFlowClient` `cache_read_tokens` accounting (**−14.4% DeepSeek / −27.0% Qwen** offline cost vs vanilla, **−27.8%** live `qwen-plus` cost with **99.2%** post-epoch hit rate).
+> - **Stagnation Interception, Cross-Subagent Blackboard & Distributed Tool Cache**: Upgraded `LoopDetectionMiddleware` with edit-boundary progress awareness, period-$k$ ping-pong detection, and divergent-command identical-error stagnation (**100%** recall / **0%** FP offline; **−70.9%** cost & **−64.0%** latency on live `qwen-plus` traps) plus a thread-scoped `SubagentFailureBlackboard` injecting request-only trailing `HumanMessage` advisories (zero `SystemMessage` drift); built `ToolResultCacheMiddleware` with a pre+post in-flight write barrier (fixing a live parallel `[str_replace, read_file]` race), sync/async Singleflight coalescing, zero-hot-path-I/O VCR, and an atomic 6-script Lua `RedisToolResultCacheBackend` (fail-open + `asyncio.to_thread`).
+> - **Standalone Multi-Agent Vertical Extension & 3-Arm Live Ablation**: Authored `deerflow-extension-repo-auditor` (zero `deerflow.*` imports; Python AST dependency DAG planner + SQLite WAL `BEGIN IMMEDIATE` atomic claiming + `exit_code == 0` test verification gate), validated via green GitHub Actions Ubuntu/`uv` wheel isolation CI and 740 passing regression tests; live DashScope 3-arm ablation (`qwen-plus` Fixer + `qwen-flash` read-only Explorers) achieved **44.4% B3 cross-subagent read hit rate**, **−30.2% latency**, **−37.5% real billed cost**, and **100%** on-disk `pytest` pass rate.
