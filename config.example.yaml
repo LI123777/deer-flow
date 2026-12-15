@@ -1654,6 +1654,9 @@ loop_detection:
 
 tool_result_cache:
   enabled: false
+  # backend: memory                       # "memory" (default) or "redis" (atomic Lua cross-worker cache)
+  # redis_url: $DEER_FLOW_CACHE_REDIS_URL # required when backend: redis
+  # redis_key_prefix: deerflow:tool_cache
   # web_ttl_seconds: 300
   # max_entries_per_thread: 128
   # max_tracked_threads: 100
@@ -4037,3 +4040,12 @@ authorization:
 #                                         # also match a host-owned table name.
 #     config:
 #       label: example                    # extension-private values, if any
+#   - name: repo-auditor
+#     package: deerflow-extension-repo-auditor
+#     use: deerflow_extension_repo_auditor:install
+#     enabled: true
+#     config:
+#       enabled: true
+#       workspace_root: /mnt/user-data/workspace
+#       explorer_model_tier: qwen-turbo
+#       fixer_model_tier: qwen-plus

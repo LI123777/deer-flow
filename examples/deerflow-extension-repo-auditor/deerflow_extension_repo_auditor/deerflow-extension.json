@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "community.repo-auditor",
+  "category": "orchestration",
+  "icon": "shield-alert",
+  "locales": {
+    "zh-CN": {
+      "title": "多 Agent 代码仓库审计与修复",
+      "description": "基于 AST 依赖分片 DAG 与 SQLite 事务看板的长程代码审计与测试验收修复扩展，天然协同缓存治理、停滞检测与跨子 Agent 工具缓存。",
+      "usage": [
+        {
+          "title": "静态扫描与 DAG 分片委派",
+          "description": "调用 plan_repo_audit 零 Token 消耗分析目标仓库模块依赖与测试入口，生成可直接委派给并行子 Agent 或 batch_task 的分层任务计划。"
+        },
+        {
+          "title": "事务看板认领与测试回执验收",
+          "description": "探索子 Agent 写入结构化缺陷，修复子 Agent 原子认领并在通过真实 pytest 验收后提交回执，避免重复修改与幻觉谎报完成。"
+        }
+      ],
+      "requirements": [
+        "纯本地 Python 标准库与 SQLite 实现，无需第三方付费外部服务。"
+      ]
+    },
+    "en-US": {
+      "title": "Multi-agent repository auditor",
+      "description": "Long-horizon multi-module code audit and verified repair extension with static AST dependency DAG planning and a SQLite transactional board.",
+      "usage": [
+        {
+          "title": "Static AST DAG planning",
+          "description": "Call plan_repo_audit to partition a workspace repository into dependency-ordered module shards, identify shared hot files, and pair each shard with pytest verification targets at zero LLM token cost."
+        },
+        {
+          "title": "Transactional claiming and test-gated verification",
+          "description": "Explorer subagents record structured findings while fixer subagents atomically claim items and submit real pytest receipts before any item can transition to verified."
+        }
+      ],
+      "requirements": [
+        "Runs locally using Python standard library and SQLite; requires no paid external service."
+      ]
+    }
+  }
+}
