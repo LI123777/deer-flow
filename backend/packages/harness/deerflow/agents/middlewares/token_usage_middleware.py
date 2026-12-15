@@ -56,10 +56,7 @@ def _message_prefix_fingerprint(message: Any) -> tuple[str, str, str | None]:
         "content": getattr(message, "content", None),
     }
     if isinstance(message, AIMessage) and message.tool_calls:
-        payload["tool_calls"] = [
-            {"id": tc.get("id"), "name": tc.get("name"), "args": tc.get("args")}
-            for tc in message.tool_calls
-        ]
+        payload["tool_calls"] = [{"id": tc.get("id"), "name": tc.get("name"), "args": tc.get("args")} for tc in message.tool_calls]
     if isinstance(message, ToolMessage):
         payload["tool_call_id"] = message.tool_call_id
         payload["name"] = message.name
@@ -597,25 +594,15 @@ class _ThreadPromptCacheTotals:
     last_suspected_cause: str | None = None
 
 
-class TokenUsageMiddleware(AgentMiddleware):
-    """Logs token usage from model responses, tracks prefix stability, and annotates each AI step."""
+class PromptCacheTelemetryStore:
+    """Thread-safe bounded LRU store for per-thread prompt-cache economics & prefix diffs."""
 
     def __init__(self, *, max_tracked_runs: int = 100) -> None:
-        super().__init__()
         self._max_tracked_runs = max(1, max_tracked_runs)
         self._lock = threading.Lock()
         self._prev_prefixes: OrderedDict[tuple[str, str], list[tuple[str, str, str | None]]] = OrderedDict()
         self._latest_diffs: dict[tuple[str, str], dict[str, Any]] = {}
         self._thread_cache_totals: OrderedDict[str, _ThreadPromptCacheTotals] = OrderedDict()
-
-    @staticmethod
-    def _scope_key(runtime: Runtime | None) -> tuple[str, str]:
-        ctx = getattr(runtime, "context", None)
-        if isinstance(ctx, dict):
-            thread_id = str(ctx.get("thread_id") or "default")
-            run_id = str(ctx.get("run_id") or "default")
-            return thread_id, run_id
-        return "default", "default"
 
     def reset(self, thread_id: str | None = None) -> None:
         with self._lock:
@@ -630,7 +617,23 @@ class TokenUsageMiddleware(AgentMiddleware):
                     self._latest_diffs.pop(k, None)
                 self._thread_cache_totals.pop(thread_id, None)
 
-    def _record_cache_telemetry(
+    def record_request_prefix(self, scope: tuple[str, str], curr: list[tuple[str, str, str | None]]) -> dict[str, Any]:
+        with self._lock:
+            prev = self._prev_prefixes.get(scope)
+            diff = _diff_prefix_snapshots(prev, curr)
+            self._prev_prefixes[scope] = curr
+            self._prev_prefixes.move_to_end(scope)
+            self._latest_diffs[scope] = diff
+            while len(self._prev_prefixes) > self._max_tracked_runs:
+                evicted, _ = self._prev_prefixes.popitem(last=False)
+                self._latest_diffs.pop(evicted, None)
+            return diff
+
+    def consume_latest_diff(self, scope: tuple[str, str]) -> dict[str, Any] | None:
+        with self._lock:
+            return self._latest_diffs.pop(scope, None)
+
+    def record(
         self,
         thread_id: str,
         cache_metrics: dict[str, Any],
@@ -660,7 +663,11 @@ class TokenUsageMiddleware(AgentMiddleware):
                 cause_key = str(cause or "unattributed")
                 totals.bust_causes[cause_key] = totals.bust_causes.get(cause_key, 0) + 1
 
-    def get_prompt_cache_summary(
+    def has_thread(self, thread_id: str) -> bool:
+        with self._lock:
+            return thread_id in self._thread_cache_totals
+
+    def summary(
         self,
         thread_id: str | None = None,
         *,
@@ -719,23 +726,104 @@ class TokenUsageMiddleware(AgentMiddleware):
             result["cache_savings"] = round(uncached_cost - effective_cost, 6)
         return result
 
+
+_SHARED_PROMPT_CACHE_STORE_LOCK = threading.Lock()
+_SHARED_PROMPT_CACHE_STORE: PromptCacheTelemetryStore | None = None
+
+
+def get_shared_prompt_cache_store(*, max_tracked_runs: int = 100) -> PromptCacheTelemetryStore:
+    """Return the process-wide prompt-cache telemetry store shared across Gateway runs."""
+    global _SHARED_PROMPT_CACHE_STORE
+    with _SHARED_PROMPT_CACHE_STORE_LOCK:
+        if _SHARED_PROMPT_CACHE_STORE is None:
+            _SHARED_PROMPT_CACHE_STORE = PromptCacheTelemetryStore(max_tracked_runs=max_tracked_runs)
+        return _SHARED_PROMPT_CACHE_STORE
+
+
+def peek_shared_prompt_cache_store() -> PromptCacheTelemetryStore | None:
+    """Return the shared prompt-cache store if initialized, without allocating one."""
+    with _SHARED_PROMPT_CACHE_STORE_LOCK:
+        return _SHARED_PROMPT_CACHE_STORE
+
+
+def reset_shared_prompt_cache_store(thread_id: str | None = None) -> None:
+    """Reset one thread or all tracked threads in the shared prompt-cache store."""
+    store = peek_shared_prompt_cache_store()
+    if store is not None:
+        store.reset(thread_id=thread_id)
+
+
+class TokenUsageMiddleware(AgentMiddleware):
+    """Logs token usage from model responses, tracks prefix stability, and annotates each AI step."""
+
+    def __init__(
+        self,
+        *,
+        max_tracked_runs: int = 100,
+        store: PromptCacheTelemetryStore | None = None,
+        use_shared_store: bool = False,
+    ) -> None:
+        super().__init__()
+        self._max_tracked_runs = max(1, max_tracked_runs)
+        if store is not None:
+            self._store = store
+        elif use_shared_store:
+            self._store = get_shared_prompt_cache_store(max_tracked_runs=self._max_tracked_runs)
+        else:
+            self._store = PromptCacheTelemetryStore(max_tracked_runs=self._max_tracked_runs)
+
+    @classmethod
+    def from_shared_store(cls, *, max_tracked_runs: int = 100) -> TokenUsageMiddleware:
+        """Create middleware backed by the process-wide prompt-cache telemetry store."""
+        return cls(max_tracked_runs=max_tracked_runs, use_shared_store=True)
+
+    @staticmethod
+    def _scope_key(runtime: Runtime | None) -> tuple[str, str]:
+        ctx = getattr(runtime, "context", None)
+        if isinstance(ctx, dict):
+            thread_id = str(ctx.get("thread_id") or "default")
+            run_id = str(ctx.get("run_id") or "default")
+            return thread_id, run_id
+        return "default", "default"
+
+    def reset(self, thread_id: str | None = None) -> None:
+        self._store.reset(thread_id=thread_id)
+
+    def _record_cache_telemetry(
+        self,
+        thread_id: str,
+        cache_metrics: dict[str, Any],
+        *,
+        output_tokens: int,
+    ) -> None:
+        self._store.record(thread_id, cache_metrics, output_tokens=output_tokens)
+
+    def get_prompt_cache_summary(
+        self,
+        thread_id: str | None = None,
+        *,
+        input_per_million: float = 0.0,
+        input_cache_hit_per_million: float = 0.0,
+        output_per_million: float = 0.0,
+        currency: str = "CNY",
+    ) -> dict[str, Any]:
+        """Return live in-memory prompt-cache economics for one thread or all tracked threads."""
+        return self._store.summary(
+            thread_id=thread_id,
+            input_per_million=input_per_million,
+            input_cache_hit_per_million=input_cache_hit_per_million,
+            output_per_million=output_per_million,
+            currency=currency,
+        )
+
     def _record_model_request(self, request: ModelRequest) -> None:
         scope = self._scope_key(getattr(request, "runtime", None))
         curr = _snapshot_request_prefix(request)
-        with self._lock:
-            prev = self._prev_prefixes.get(scope)
-            diff = _diff_prefix_snapshots(prev, curr)
-            self._prev_prefixes[scope] = curr
-            self._prev_prefixes.move_to_end(scope)
-            self._latest_diffs[scope] = diff
-            while len(self._prev_prefixes) > self._max_tracked_runs:
-                evicted, _ = self._prev_prefixes.popitem(last=False)
-                self._latest_diffs.pop(evicted, None)
+        self._store.record_request_prefix(scope, curr)
 
     def _consume_latest_diff(self, runtime: Runtime | None) -> dict[str, Any] | None:
         scope = self._scope_key(runtime)
-        with self._lock:
-            return self._latest_diffs.pop(scope, None)
+        return self._store.consume_latest_diff(scope)
 
     @override
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelCallResult:

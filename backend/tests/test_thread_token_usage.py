@@ -211,3 +211,142 @@ def test_thread_token_usage_adds_batch_items_as_subagent_work(monkeypatch: pytes
     assert data["by_model"] == {"unknown": {"tokens": 150 + 10, "runs": 2}, "model-a": {"tokens": 400, "runs": 0}}
     assert data["by_caller"] == {"lead_agent": 120, "subagent": 25 + 410, "middleware": 5}
     batch_repo.list_item_token_usage.assert_awaited_once_with(user_id=None, thread_id="thread-1")
+
+
+def test_thread_token_usage_surfaces_live_cache_telemetry_and_resets_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deerflow.agents.middlewares.token_usage_middleware import (
+        get_shared_prompt_cache_store,
+        reset_shared_prompt_cache_store,
+    )
+    from deerflow.agents.middlewares.tool_result_cache_middleware import (
+        get_shared_tool_result_cache_store,
+        reset_shared_tool_result_cache_store,
+    )
+
+    tid = "thread-cache-obs-1"
+    reset_shared_prompt_cache_store(tid)
+    reset_shared_tool_result_cache_store(tid)
+    try:
+        prompt_store = get_shared_prompt_cache_store()
+        prompt_store.record(
+            tid,
+            {
+                "input_tokens": 4000,
+                "cache_read_tokens": 3000,
+                "cache_hit_rate": 0.75,
+                "prefix_preserved": True,
+                "cache_bust_suspected": False,
+                "suspected_cause": None,
+            },
+            output_tokens=200,
+        )
+        tool_store = get_shared_tool_result_cache_store()
+        tool_store.put(
+            tid,
+            "k1",
+            content="ok",
+            additional_kwargs={},
+            ttl_seconds=300.0,
+            kind="file",
+            target_path="/mnt/user-data/workspace/a.py",
+            captured_file_epoch=0,
+            captured_workspace_epoch=0,
+        )
+        assert tool_store.get(tid, "k1", kind="file", target_path="/mnt/user-data/workspace/a.py") is not None
+
+        run_store = _make_run_store()
+        monkeypatch.setattr(thread_runs, "build_context_usage", AsyncMock(return_value=None))
+        app = _make_app(run_store)
+
+        with TestClient(app) as client:
+            response = client.get(f"/api/threads/{tid}/token-usage")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["prompt_cache_economics"]["steps"] == 1
+        assert body["prompt_cache_economics"]["total_cache_read_tokens"] == 3000
+        assert body["prompt_cache_economics"]["overall_cache_hit_rate"] == 0.75
+        assert body["tool_result_cache"]["hits"] == 1
+        assert body["tool_result_cache"]["hit_rate"] == 1.0
+
+        # Resetting thread telemetry restores clean baseline shape without leaking state.
+        reset_shared_prompt_cache_store(tid)
+        reset_shared_tool_result_cache_store(tid)
+        with TestClient(app) as client:
+            after_reset = client.get(f"/api/threads/{tid}/token-usage")
+            forced = client.get(f"/api/threads/{tid}/token-usage?include_cache_telemetry=true")
+
+        assert "prompt_cache_economics" not in after_reset.json()
+        assert "tool_result_cache" not in after_reset.json()
+        assert forced.json()["prompt_cache_economics"]["steps"] == 0
+        assert forced.json()["tool_result_cache"]["hits"] == 0
+    finally:
+        reset_shared_prompt_cache_store(tid)
+        reset_shared_tool_result_cache_store(tid)
+
+
+@pytest.mark.asyncio
+async def test_gateway_thread_delete_evicts_shared_cache_and_telemetry_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.gateway.routers import threads as threads_router
+    from deerflow.agents.middlewares.token_usage_middleware import (
+        get_shared_prompt_cache_store,
+        reset_shared_prompt_cache_store,
+    )
+    from deerflow.agents.middlewares.tool_result_cache_middleware import (
+        get_shared_tool_result_cache_store,
+        reset_shared_tool_result_cache_store,
+    )
+
+    tid = "thread-delete-evict-1"
+    tid_keep = "thread-delete-keep-1"
+    reset_shared_prompt_cache_store(tid)
+    reset_shared_prompt_cache_store(tid_keep)
+    reset_shared_tool_result_cache_store(tid)
+    reset_shared_tool_result_cache_store(tid_keep)
+    try:
+        prompt_store = get_shared_prompt_cache_store()
+        for t in (tid, tid_keep):
+            prompt_store.record(
+                t,
+                {"input_tokens": 1000, "cache_read_tokens": 500, "cache_hit_rate": 0.5, "prefix_preserved": True, "cache_bust_suspected": False, "suspected_cause": None},
+                output_tokens=50,
+            )
+        tool_store = get_shared_tool_result_cache_store()
+        for t in (tid, tid_keep):
+            tool_store.put(
+                t,
+                "k1",
+                content="v",
+                additional_kwargs={},
+                ttl_seconds=300.0,
+                kind="file",
+                target_path="/mnt/user-data/workspace/f.py",
+                captured_file_epoch=0,
+                captured_workspace_epoch=0,
+            )
+
+        monkeypatch.setattr(threads_router, "_delete_sandbox_thread_storage", lambda *a, **kw: None)
+        monkeypatch.setattr(threads_router, "_delete_thread_data", lambda *a, **kw: threads_router.ThreadDeleteResponse(success=True, message="ok"))
+        fake_run_manager = SimpleNamespace(discard_thread_runs=AsyncMock())
+        fake_run_store = SimpleNamespace(delete_by_thread=AsyncMock())
+        fake_event_store = SimpleNamespace(delete_by_thread=AsyncMock())
+        fake_thread_store = SimpleNamespace(delete=AsyncMock())
+        monkeypatch.setattr(threads_router, "get_run_manager", lambda _req: fake_run_manager)
+        monkeypatch.setattr(threads_router, "get_run_store", lambda _req: fake_run_store)
+        monkeypatch.setattr(threads_router, "get_run_event_store", lambda _req: fake_event_store)
+        monkeypatch.setattr("app.gateway.deps.get_thread_store", lambda _req: fake_thread_store)
+        fake_req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+
+        resp = await threads_router._delete_thread_data_with_reservation(tid, fake_req)
+        assert resp.success is True
+
+        # Deleted thread evicted; unrelated thread preserved.
+        assert prompt_store.has_thread(tid) is False
+        assert prompt_store.has_thread(tid_keep) is True
+        assert tool_store.get(tid, "k1", kind="file", target_path="/mnt/user-data/workspace/f.py") is None
+        assert tool_store.get(tid_keep, "k1", kind="file", target_path="/mnt/user-data/workspace/f.py") is not None
+    finally:
+        reset_shared_prompt_cache_store(tid)
+        reset_shared_prompt_cache_store(tid_keep)
+        reset_shared_tool_result_cache_store(tid)
+        reset_shared_tool_result_cache_store(tid_keep)

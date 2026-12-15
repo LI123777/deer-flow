@@ -418,6 +418,8 @@ class ThreadTokenUsageResponse(BaseModel):
     by_model: dict[str, ThreadTokenUsageModelBreakdown] = Field(default_factory=dict)
     by_caller: ThreadTokenUsageCallerBreakdown = Field(default_factory=ThreadTokenUsageCallerBreakdown)
     context_usage: ThreadContextUsage | None = None
+    prompt_cache_economics: dict[str, Any] | None = None
+    tool_result_cache: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -2082,12 +2084,16 @@ async def _add_batch_item_usage(request: Request, agg: dict[str, Any], thread_id
     return agg
 
 
-@router.get("/{thread_id}/token-usage", response_model=ThreadTokenUsageResponse)
+@router.get("/{thread_id}/token-usage", response_model=ThreadTokenUsageResponse, response_model_exclude_unset=True)
 @require_permission("threads", "read", owner_check=True)
 async def thread_token_usage(
     thread_id: ThreadId,
     request: Request,
     include_active: bool = Query(default=False, description="Include running run progress snapshots"),
+    include_cache_telemetry: bool = Query(
+        default=False,
+        description="Always include live in-memory prompt-cache economics and tool-result cache stats even when empty",
+    ),
 ) -> ThreadTokenUsageResponse:
     """Thread-level token usage aggregation."""
     run_store = get_run_store(request)
@@ -2098,4 +2104,50 @@ async def thread_token_usage(
         agg = await run_store.aggregate_tokens_by_thread(thread_id, user_id=scope_user_id)
     agg = await _add_batch_item_usage(request, agg, thread_id, scope_user_id)
     context_usage = await build_context_usage(request, thread_id, run_store, user_id=scope_user_id)
-    return ThreadTokenUsageResponse(thread_id=thread_id, context_usage=context_usage, **agg)
+
+    payload: dict[str, Any] = {
+        "thread_id": thread_id,
+        "total_tokens": agg.get("total_tokens", 0),
+        "total_input_tokens": agg.get("total_input_tokens", 0),
+        "total_output_tokens": agg.get("total_output_tokens", 0),
+        "total_runs": agg.get("total_runs", 0),
+        "total_batch_items": agg.get("total_batch_items", 0),
+        "by_model": agg.get("by_model", {}),
+        "by_caller": agg.get("by_caller", {}),
+        "context_usage": context_usage,
+    }
+
+    from deerflow.agents.middlewares.token_usage_middleware import peek_shared_prompt_cache_store
+    from deerflow.agents.middlewares.tool_result_cache_middleware import peek_shared_tool_result_cache_store
+
+    prompt_cache_store = peek_shared_prompt_cache_store()
+    if prompt_cache_store is not None and (include_cache_telemetry or prompt_cache_store.has_thread(thread_id)):
+        payload["prompt_cache_economics"] = prompt_cache_store.summary(thread_id=thread_id)
+    elif include_cache_telemetry:
+        from deerflow.agents.middlewares.token_usage_middleware import PromptCacheTelemetryStore
+
+        payload["prompt_cache_economics"] = PromptCacheTelemetryStore().summary(thread_id=thread_id)
+
+    tool_cache_store = peek_shared_tool_result_cache_store()
+    if tool_cache_store is not None:
+        stats = tool_cache_store.get_stats(thread_id=thread_id)
+        if include_cache_telemetry or stats.total_lookups > 0 or stats.invalidations > 0 or stats.bypasses > 0:
+            payload["tool_result_cache"] = {
+                "hits": stats.hits,
+                "misses": stats.misses,
+                "invalidations": stats.invalidations,
+                "bypasses": stats.bypasses,
+                "coalesced_hits": stats.coalesced_hits,
+                "hit_rate": round(stats.hit_rate, 4),
+            }
+    elif include_cache_telemetry:
+        payload["tool_result_cache"] = {
+            "hits": 0,
+            "misses": 0,
+            "invalidations": 0,
+            "bypasses": 0,
+            "coalesced_hits": 0,
+            "hit_rate": 0.0,
+        }
+
+    return ThreadTokenUsageResponse(**payload)

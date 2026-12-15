@@ -648,7 +648,7 @@ def build_middlewares(
 
     # Add TokenUsageMiddleware when token_usage tracking is enabled
     if resolved_app_config.token_usage.enabled:
-        middlewares.append(TokenUsageMiddleware())
+        middlewares.append(TokenUsageMiddleware.from_shared_store())
 
     # Add TitleMiddleware
     middlewares.append(

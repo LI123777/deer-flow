@@ -694,3 +694,56 @@ class TestPromptCacheEconomicsAndBustAttribution:
         assert mw.get_prompt_cache_summary("thr-a")["steps"] == 0
         assert mw.get_prompt_cache_summary("thr-b")["steps"] == 1
         assert mw.get_prompt_cache_summary()["tracked_threads"] == 1
+
+    def test_shared_store_persists_across_middleware_instances_and_resets_per_thread(self):
+        from types import SimpleNamespace
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from deerflow.agents.middlewares.token_usage_middleware import (
+            get_shared_prompt_cache_store,
+            reset_shared_prompt_cache_store,
+        )
+
+        reset_shared_prompt_cache_store("shared-thr-1")
+        reset_shared_prompt_cache_store("shared-thr-2")
+        try:
+            mw_run1 = TokenUsageMiddleware.from_shared_store()
+            mw_run2 = TokenUsageMiddleware.from_shared_store()
+            rt1 = SimpleNamespace(context={"thread_id": "shared-thr-1", "run_id": "r1"})
+            rt2 = SimpleNamespace(context={"thread_id": "shared-thr-1", "run_id": "r2"})
+            rt_other = SimpleNamespace(context={"thread_id": "shared-thr-2", "run_id": "r1"})
+            sys_msg = SystemMessage(content="Static system prompt.")
+            u1 = HumanMessage(content="Turn 1")
+
+            mw_run1.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1], runtime=rt1), lambda r: r)
+            m1 = mw_run1.after_model(
+                {"messages": [u1, AIMessage(content="ok", usage_metadata={"input_tokens": 1000, "output_tokens": 40, "total_tokens": 1040, "input_token_details": {"cache_read": 0}})]},
+                rt1,
+            )["messages"][0]
+
+            mw_run2.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1, m1], runtime=rt2), lambda r: r)
+            mw_run2.after_model(
+                {"messages": [u1, m1, AIMessage(content="ok2", usage_metadata={"input_tokens": 1500, "output_tokens": 60, "total_tokens": 1560, "input_token_details": {"cache_read": 1000}})]},
+                rt2,
+            )
+
+            mw_run2.wrap_model_call(SimpleNamespace(system_message=sys_msg, messages=[u1], runtime=rt_other), lambda r: r)
+            mw_run2.after_model(
+                {"messages": [u1, AIMessage(content="other", usage_metadata={"input_tokens": 500, "output_tokens": 10, "total_tokens": 510, "input_token_details": {"cache_read": 0}})]},
+                rt_other,
+            )
+
+            shared = get_shared_prompt_cache_store()
+            assert shared.has_thread("shared-thr-1") is True
+            s1 = shared.summary("shared-thr-1")
+            assert s1["steps"] == 2
+            assert s1["total_input_tokens"] == 2500
+            assert s1["total_cache_read_tokens"] == 1000
+
+            reset_shared_prompt_cache_store("shared-thr-1")
+            assert shared.has_thread("shared-thr-1") is False
+            assert shared.has_thread("shared-thr-2") is True
+        finally:
+            reset_shared_prompt_cache_store("shared-thr-1")
+            reset_shared_prompt_cache_store("shared-thr-2")

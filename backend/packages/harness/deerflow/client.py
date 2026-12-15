@@ -1134,6 +1134,21 @@ class DeerFlowClient:
         counted_usage_ids: set[str] = set()
         sent_additional_kwargs_by_id: dict[str, dict[str, Any]] = {}
         cumulative_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        streamed_cache_read_by_id: dict[str, int] = {}
+        cumulative_cache_read_tokens = 0
+
+        def _extract_cache_read(usage: Any) -> int:
+            if not isinstance(usage, dict):
+                return 0
+            details = usage.get("input_token_details")
+            if isinstance(details, dict):
+                raw = details.get("cache_read")
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                    return max(0, int(raw))
+            raw_top = usage.get("cache_read_tokens")
+            if isinstance(raw_top, (int, float)) and not isinstance(raw_top, bool):
+                return max(0, int(raw_top))
+            return 0
 
         def _account_usage(msg_id: str | None, usage: Any, *, is_chunk: bool = False) -> dict | None:
             """Accumulate chunk deltas or reconcile a complete message once.
@@ -1144,24 +1159,31 @@ class DeerFlowClient:
             checking.  Returns the newly accounted usage (for attaching
             to an event) when we accepted it, otherwise ``None``.
             """
+            nonlocal cumulative_cache_read_tokens
             if not usage:
                 return None
             if msg_id and msg_id in counted_usage_ids:
                 return None
             delta = {key: usage.get(key, 0) or 0 for key in cumulative_usage}
+            cache_read_delta = _extract_cache_read(usage)
             if msg_id:
                 if is_chunk:
                     streamed = streamed_usage_by_id.setdefault(msg_id, {})
                     for key, value in delta.items():
                         streamed[key] = streamed.get(key, 0) + value
+                    if cache_read_delta:
+                        streamed_cache_read_by_id[msg_id] = streamed_cache_read_by_id.get(msg_id, 0) + cache_read_delta
                 else:
                     counted_usage_ids.add(msg_id)
                     streamed = streamed_usage_by_id.pop(msg_id, {})
                     # State rewrites may lower totals; do not retract streamed usage.
                     # Signed provider corrections remain valid in the chunk path.
                     delta = {key: max(value - streamed.get(key, 0), 0) for key, value in delta.items()}
+                    streamed_cache_read = streamed_cache_read_by_id.pop(msg_id, 0)
+                    cache_read_delta = max(cache_read_delta - streamed_cache_read, 0)
             for key, value in delta.items():
                 cumulative_usage[key] += value
+            cumulative_cache_read_tokens += cache_read_delta
             return delta
 
         def _unsent_additional_kwargs(msg_id: str | None, additional_kwargs: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1349,7 +1371,10 @@ class DeerFlowClient:
                     },
                 )
 
-        yield StreamEvent(type="end", data={"usage": cumulative_usage})
+        end_usage = dict(cumulative_usage)
+        if cumulative_cache_read_tokens > 0:
+            end_usage["cache_read_tokens"] = cumulative_cache_read_tokens
+        yield StreamEvent(type="end", data={"usage": end_usage})
 
     def chat(self, message: str, *, thread_id: str | None = None, **kwargs) -> str:
         """Send a message and return the final text response.

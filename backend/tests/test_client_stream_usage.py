@@ -216,3 +216,39 @@ def test_stream_snapshot_cannot_subtract_already_accounted_usage(client, snapsho
     else:
         reconciled = next(event for event in events if event.type == "messages-tuple" and event.data["content"] == "Hello again")
         assert reconciled.data["usage_metadata"] == {key: max(final_usage[key] - partial.usage_metadata[key], 0) for key in expected}
+
+
+def test_stream_accounts_cache_read_tokens_without_double_counting(client):
+    chunk1 = AIMessageChunk(
+        id="cached-1",
+        content="Hello",
+        usage_metadata={"input_tokens": 2000, "output_tokens": 10, "total_tokens": 2010, "input_token_details": {"cache_read": 1500}},
+    )
+    full1 = AIMessage(
+        id="cached-1",
+        content="Hello world",
+        usage_metadata={"input_tokens": 2000, "output_tokens": 25, "total_tokens": 2025, "input_token_details": {"cache_read": 1500}},
+    )
+    full2 = AIMessage(
+        id="cached-2",
+        content="Second turn",
+        usage_metadata={"input_tokens": 2500, "output_tokens": 20, "total_tokens": 2520, "input_token_details": {"cache_read": 2000}},
+    )
+    agent = MagicMock()
+    agent.stream.return_value = iter(
+        [
+            ("messages", (chunk1, {})),
+            ("values", {"messages": [full1]}),
+            ("values", {"messages": [full1.model_copy(), full2]}),
+        ]
+    )
+    with patch.object(client, "_ensure_agent", return_value=(agent, None)):
+        events = list(client.stream("hi"))
+
+    assert events[-1].type == "end"
+    assert events[-1].data["usage"] == {
+        "input_tokens": 4500,
+        "output_tokens": 45,
+        "total_tokens": 4545,
+        "cache_read_tokens": 3500,
+    }

@@ -1007,6 +1007,19 @@ async def _delete_thread_data_with_reservation(thread_id: str, request: Request)
     except Exception:
         logger.debug("Could not close MCP sessions for %s (not critical)", sanitize_log_param(thread_id))
 
+    # Evict process-local runtime caches and live telemetry buckets keyed by
+    # thread_id (best-effort, pure in-memory, never blocks the event loop).
+    try:
+        from deerflow.agents.middlewares.subagent_blackboard import reset_shared_subagent_blackboard
+        from deerflow.agents.middlewares.token_usage_middleware import reset_shared_prompt_cache_store
+        from deerflow.agents.middlewares.tool_result_cache_middleware import reset_shared_tool_result_cache_store
+
+        reset_shared_tool_result_cache_store(thread_id)
+        reset_shared_prompt_cache_store(thread_id)
+        reset_shared_subagent_blackboard(thread_id)
+    except Exception:
+        logger.debug("Could not evict in-memory cache telemetry for %s (not critical)", sanitize_log_param(thread_id))
+
     return response
 
 
