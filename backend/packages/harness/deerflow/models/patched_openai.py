@@ -24,10 +24,13 @@ from __future__ import annotations
 from typing import Any
 
 from langchain_core.language_models import LanguageModelInput
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage
 
 from deerflow.models.assistant_payload_replay import restore_assistant_payloads
 from deerflow.models.openai_response import GuardedChatOpenAI
+
+CACHE_BREAKPOINT_KEY = "deerflow_cache_breakpoint"
+_MAX_EXPLICIT_CACHE_BREAKPOINTS = 4
 
 
 class PatchedChatOpenAI(GuardedChatOpenAI):
@@ -39,9 +42,17 @@ class PatchedChatOpenAI(GuardedChatOpenAI):
     from ``AIMessage.additional_kwargs["tool_calls"]`` into the serialised
     request payload before it is sent to the API.
 
+    Optionally, when ``explicit_cache_breakpoints=True``, translates non-invasive
+    ``additional_kwargs["deerflow_cache_breakpoint"]`` markers (and the leading
+    system message) onto outgoing payload copies as
+    ``cache_control: {"type": "ephemeral"}`` blocks without mutating stored
+    messages or checkpoints.
+
     See the Gemini example in ``config.example.yaml`` for Google's official
     OpenAI-compatible endpoint and its reasoning configuration.
     """
+
+    explicit_cache_breakpoints: bool = False
 
     def _get_request_payload(
         self,
@@ -65,8 +76,77 @@ class PatchedChatOpenAI(GuardedChatOpenAI):
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
 
         restore_assistant_payloads(payload.get("messages", []), original_messages, _restore_tool_call_signatures)
+        if self.explicit_cache_breakpoints:
+            _apply_explicit_cache_breakpoints(
+                payload.get("messages", []),
+                original_messages,
+                max_breakpoints=_MAX_EXPLICIT_CACHE_BREAKPOINTS,
+            )
 
         return payload
+
+
+def _attach_ephemeral_cache_control(payload_msg: dict[str, Any]) -> bool:
+    """Attach ``cache_control: {'type': 'ephemeral'}`` to *payload_msg* in place on the outgoing copy.
+
+    Returns ``True`` when a breakpoint was attached, ``False`` if the message had
+    no eligible text block (e.g. empty content or thinking-only blocks).
+    """
+    content = payload_msg.get("content")
+    if isinstance(content, str):
+        if not content:
+            return False
+        payload_msg["content"] = [
+            {
+                "type": "text",
+                "text": content,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        return True
+    if isinstance(content, list) and content:
+        cloned = [dict(block) if isinstance(block, dict) else block for block in content]
+        for idx in range(len(cloned) - 1, -1, -1):
+            block = cloned[idx]
+            if isinstance(block, dict) and block.get("type") == "text":
+                block["cache_control"] = {"type": "ephemeral"}
+                payload_msg["content"] = cloned
+                return True
+    return False
+
+
+def _apply_explicit_cache_breakpoints(
+    payload_messages: list[dict[str, Any]],
+    original_messages: list[BaseMessage],
+    *,
+    max_breakpoints: int = _MAX_EXPLICIT_CACHE_BREAKPOINTS,
+) -> None:
+    """Project explicit cache breakpoints onto serialized OpenAI-compatible message dicts.
+
+    Selects at most *max_breakpoints* targets: the leading system message (when
+    present) plus the most recent messages stamped with
+    ``additional_kwargs["deerflow_cache_breakpoint"] = True``. Operates strictly
+    on the outgoing payload list without mutating *original_messages*.
+    """
+    if not payload_messages or max_breakpoints <= 0:
+        return
+
+    candidate_indices: list[int] = []
+    if payload_messages[0].get("role") in ("system", "developer"):
+        candidate_indices.append(0)
+
+    marked_indices: list[int] = []
+    for idx, (payload_msg, orig_msg) in enumerate(zip(payload_messages, original_messages, strict=False)):
+        if idx in candidate_indices:
+            continue
+        extra = getattr(orig_msg, "additional_kwargs", None)
+        if isinstance(extra, dict) and extra.get(CACHE_BREAKPOINT_KEY) is True:
+            marked_indices.append(idx)
+
+    remaining = max(0, max_breakpoints - len(candidate_indices))
+    selected = [*candidate_indices, *marked_indices[-remaining:]] if remaining > 0 else candidate_indices[:max_breakpoints]
+    for idx in selected:
+        _attach_ephemeral_cache_control(payload_messages[idx])
 
 
 def _restore_tool_call_signatures(payload_msg: dict, orig_msg: AIMessage) -> None:

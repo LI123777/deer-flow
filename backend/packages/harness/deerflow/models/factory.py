@@ -42,6 +42,7 @@ _MODEL_METADATA_FIELDS: frozenset[str] = frozenset(
         # forward unknown kwargs into the completion request payload.
         "pricing",
         "request_admission",
+        "explicit_cache_breakpoints",
     }
 )
 
@@ -697,6 +698,9 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
     if "stream_usage" not in model_settings_from_config and "stream_usage" not in kwargs:
         if "stream_usage" in getattr(model_class, "model_fields", {}):
             model_settings_from_config["stream_usage"] = True
+
+    if model_config.explicit_cache_breakpoints and "explicit_cache_breakpoints" in getattr(model_class, "model_fields", {}):
+        model_settings_from_config.setdefault("explicit_cache_breakpoints", True)
 
     # Translate the declared context window into the langchain profile so
     # profile-dependent features (e.g. SummarizationMiddleware fraction triggers,

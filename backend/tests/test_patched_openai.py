@@ -174,3 +174,71 @@ def test_tool_call_multiple_sequential_signatures():
 
 # Integration behavior for PatchedChatOpenAI is validated indirectly via
 # _restore_tool_call_signatures unit coverage above.
+
+
+def test_patched_openai_projects_explicit_cache_breakpoints_on_payload_copy():
+    from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+
+    from deerflow.models.patched_openai import CACHE_BREAKPOINT_KEY, PatchedChatOpenAI
+
+    messages = [
+        SystemMessage(content="Static system prompt."),
+        HumanMessage(content="Audit repo"),
+        ToolMessage(content="compacted summary", tool_call_id="c1", additional_kwargs={CACHE_BREAKPOINT_KEY: True}),
+        HumanMessage(content="Next step"),
+    ]
+
+    # Disabled by default -> payload messages remain plain strings without cache_control.
+    default_model = PatchedChatOpenAI(model="qwen-plus", api_key="offline-key", use_responses_api=False)
+    default_payload = default_model._get_request_payload(messages)
+    assert "explicit_cache_breakpoints" not in default_payload
+    assert default_payload["messages"][0]["content"] == "Static system prompt."
+    assert default_payload["messages"][2]["content"] == "compacted summary"
+
+    # Opt-in enabled -> system prompt and marked boundary message carry ephemeral cache_control.
+    bp_model = PatchedChatOpenAI(model="qwen-plus", api_key="offline-key", use_responses_api=False, explicit_cache_breakpoints=True)
+    bp_payload = bp_model._get_request_payload(messages)
+    assert "explicit_cache_breakpoints" not in bp_payload
+    assert bp_payload["messages"][0]["content"] == [{"type": "text", "text": "Static system prompt.", "cache_control": {"type": "ephemeral"}}]
+    assert bp_payload["messages"][1]["content"] == "Audit repo"
+    assert bp_payload["messages"][2]["content"] == [{"type": "text", "text": "compacted summary", "cache_control": {"type": "ephemeral"}}]
+    assert bp_payload["messages"][3]["content"] == "Next step"
+    # Original LangChain messages must never be mutated.
+    assert messages[0].content == "Static system prompt."
+    assert messages[2].content == "compacted summary"
+
+
+def test_model_factory_passes_explicit_cache_breakpoints_only_to_supported_class():
+    from deerflow.config.app_config import AppConfig
+    from deerflow.config.model_config import ModelConfig
+    from deerflow.config.sandbox_config import SandboxConfig
+    from deerflow.models.factory import create_chat_model
+    from deerflow.models.patched_openai import PatchedChatOpenAI
+
+    app_cfg = AppConfig(
+        models=[
+            ModelConfig(
+                name="qwen-explicit",
+                use="deerflow.models.patched_openai:PatchedChatOpenAI",
+                model="qwen-plus",
+                api_key="offline-key",
+                explicit_cache_breakpoints=True,
+            ),
+            ModelConfig(
+                name="plain-openai",
+                use="langchain_openai:ChatOpenAI",
+                model="gpt-4o-mini",
+                api_key="offline-key",
+                explicit_cache_breakpoints=True,
+            ),
+        ],
+        sandbox=SandboxConfig(use="deerflow.sandbox.local:LocalSandboxProvider"),
+    )
+
+    m_patched = create_chat_model("qwen-explicit", app_config=app_cfg, attach_tracing=False)
+    assert isinstance(m_patched, PatchedChatOpenAI)
+    assert m_patched.explicit_cache_breakpoints is True
+
+    # Non-PatchedChatOpenAI class must not fail or receive an unknown constructor kwarg.
+    m_plain = create_chat_model("plain-openai", app_config=app_cfg, attach_tracing=False)
+    assert getattr(m_plain, "explicit_cache_breakpoints", False) is False

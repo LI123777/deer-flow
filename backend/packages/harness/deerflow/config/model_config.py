@@ -175,6 +175,14 @@ class ModelConfig(BaseModel):
         description="Extra settings to be passed to the model when thinking is disabled",
     )
     supports_vision: bool = Field(default_factory=lambda: False, description="Whether the model supports vision/image inputs")
+    explicit_cache_breakpoints: bool = Field(
+        default=False,
+        description=(
+            "Opt-in explicit prompt-cache breakpoint projection (`cache_control: {'type': 'ephemeral'}`) "
+            "for OpenAI-compatible providers that honor explicit breakpoints (e.g. DashScope Qwen explicit cache "
+            "or Anthropic-compatible gateways). Has no effect on providers that do not declare support."
+        ),
+    )
     context_window: int | None = Field(
         default=None,
         gt=0,

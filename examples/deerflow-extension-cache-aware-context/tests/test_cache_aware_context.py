@@ -345,3 +345,48 @@ async def test_status_action_reports_live_compaction_telemetry_per_thread_and_ag
     # Unknown payload keys are rejected
     with pytest.raises(ValueError):
         await status_action.handler({"unexpected": 1}, SimpleNamespace())
+
+
+def test_emit_cache_breakpoints_marks_latest_epoch_boundary_and_clears_stale():
+    from deerflow_extension_cache_aware_context.pruning import CACHE_BREAKPOINT_KEY
+
+    opts = CacheAwareOptions(
+        enabled=True,
+        trigger_tokens=4000,
+        preserve_recent_messages=4,
+        min_result_chars=2000,
+        min_calls_between_epochs=1,
+        emit_cache_breakpoints=True,
+    )
+    mw = CacheAwareContextMiddleware(opts)
+
+    messages = [HumanMessage(id="u0", content="Audit")]
+    for i in range(1, 6):
+        messages.extend(_pair(i, "read_file", f"file-{i}-" + ("X" * 6000)))
+    messages.extend([AIMessage(id="at1", content="1"), HumanMessage(id="ut1", content="2"), AIMessage(id="at2", content="3"), HumanMessage(id="ut2", content="4")])
+
+    rt = SimpleNamespace(context={"thread_id": "t-bp-1"})
+    upd1 = mw.before_model({"messages": messages}, rt)
+    assert upd1 is not None
+    bp1_id = upd1["cache_aware_compaction"]["last_breakpoint_message_id"]
+    assert bp1_id is not None
+
+    # Apply replacements onto conversation state and confirm exactly one breakpoint exists.
+    by_id = {m.id: m for m in upd1["messages"]}
+    messages = [by_id.get(m.id, m) for m in messages]
+    marked_after_e1 = [m.id for m in messages if (m.additional_kwargs or {}).get(CACHE_BREAKPOINT_KEY) is True]
+    assert marked_after_e1 == [bp1_id]
+
+    # Add more bulky reads to trigger Epoch 2 -> stale breakpoint cleared, only new boundary marked.
+    for i in range(6, 11):
+        messages.extend(_pair(i, "read_file", f"file-{i}-" + ("Y" * 6000)))
+    messages.extend([AIMessage(id="at3", content="5"), HumanMessage(id="ut3", content="6"), AIMessage(id="at4", content="7"), HumanMessage(id="ut4", content="8")])
+
+    upd2 = mw.before_model({"messages": messages, "cache_aware_compaction": upd1["cache_aware_compaction"]}, rt)
+    assert upd2 is not None
+    bp2_id = upd2["cache_aware_compaction"]["last_breakpoint_message_id"]
+    assert bp2_id is not None and bp2_id != bp1_id
+    by_id2 = {m.id: m for m in upd2["messages"]}
+    messages = [by_id2.get(m.id, m) for m in messages]
+    marked_after_e2 = [m.id for m in messages if (m.additional_kwargs or {}).get(CACHE_BREAKPOINT_KEY) is True]
+    assert marked_after_e2 == [bp2_id]

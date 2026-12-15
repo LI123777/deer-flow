@@ -64,6 +64,10 @@ class CacheAwareOptions(BaseModel):
     min_net_roi_tokens: int = Field(default=256, ge=0, le=1_000_000)
     adaptive_stickiness: bool = False
     adaptive_min_observations: int = Field(default=3, ge=1, le=50)
+    emit_cache_breakpoints: bool = False
+
+
+CACHE_BREAKPOINT_KEY = "deerflow_cache_breakpoint"
 
 
 class CacheAwareState(AgentState):
@@ -457,7 +461,7 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
             return {STATE_KEY: meta}
 
         next_epoch = epochs_executed + 1
-        replacements: list[ToolMessage] = []
+        replacements_by_idx: dict[int, BaseMessage] = {}
         for cand in plan.candidates:
             updated_kwargs = dict(cand.message.additional_kwargs or {})
             updated_kwargs[MARKER] = True
@@ -474,37 +478,59 @@ class CacheAwareContextMiddleware(AgentMiddleware[CacheAwareState]):
                 by="CacheAwareContextMiddleware",
                 source_sha256=cand.original_sha256,
             )
-            replacements.append(
-                cand.message.model_copy(
-                    update={
-                        "content": cand.compacted_content,
-                        "additional_kwargs": updated_kwargs,
-                    }
-                )
+            replacements_by_idx[cand.index] = cand.message.model_copy(
+                update={
+                    "content": cand.compacted_content,
+                    "additional_kwargs": updated_kwargs,
+                }
             )
+
+        breakpoint_msg_id: str | None = None
+        if self._options.emit_cache_breakpoints:
+            boundary_idx = max(0, len(messages) - self._options.preserve_recent_messages - 1)
+            # Clear stale epoch breakpoint markers on earlier messages so providers
+            # with tight breakpoint limits (e.g. max 4) never overflow.
+            for idx, msg in enumerate(messages):
+                if idx == boundary_idx:
+                    continue
+                target_msg = replacements_by_idx.get(idx, msg)
+                existing_kwargs = dict(getattr(target_msg, "additional_kwargs", None) or {})
+                if existing_kwargs.pop(CACHE_BREAKPOINT_KEY, None) is not None and getattr(target_msg, "id", None):
+                    replacements_by_idx[idx] = target_msg.model_copy(update={"additional_kwargs": existing_kwargs})
+
+            boundary_msg = replacements_by_idx.get(boundary_idx, messages[boundary_idx])
+            if getattr(boundary_msg, "id", None) and getattr(boundary_msg, "type", None) != "system":
+                b_kwargs = dict(getattr(boundary_msg, "additional_kwargs", None) or {})
+                b_kwargs[CACHE_BREAKPOINT_KEY] = True
+                replacements_by_idx[boundary_idx] = boundary_msg.model_copy(update={"additional_kwargs": b_kwargs})
+                breakpoint_msg_id = str(boundary_msg.id)
+
+        replacements: list[BaseMessage] = [replacements_by_idx[idx] for idx in sorted(replacements_by_idx)]
 
         self._telemetry.record_compaction(thread_id, plan)
         logger.info(
-            "Cache-aware epoch %d compacted %d tool results (delta_tokens=%d, suffix_after=%d, net_roi=%.1f, alpha_eff=%.3f, p_hit=%s, forced=%s)",
+            "Cache-aware epoch %d compacted %d tool results (delta_tokens=%d, suffix_after=%d, net_roi=%.1f, alpha_eff=%.3f, p_hit=%s, forced=%s, breakpoint=%s)",
             next_epoch,
-            len(replacements),
+            len(plan.candidates),
             plan.delta_tokens,
             plan.suffix_after_tokens,
             plan.net_roi_tokens,
             plan.effective_alpha,
             plan.observed_p_hit,
             plan.forced,
+            breakpoint_msg_id,
         )
         meta.update(
             {
                 "calls_seen": calls_seen,
                 "last_epoch_call": calls_seen,
                 "epochs_executed": next_epoch,
-                "total_pruned_messages": int(meta.get("total_pruned_messages", 0)) + len(replacements),
+                "total_pruned_messages": int(meta.get("total_pruned_messages", 0)) + len(plan.candidates),
                 "total_saved_tokens_est": int(meta.get("total_saved_tokens_est", 0)) + plan.delta_tokens,
                 "last_plan_net_roi_tokens": plan.net_roi_tokens,
                 "last_plan_observed_p_hit": plan.observed_p_hit,
                 "last_plan_effective_alpha": plan.effective_alpha,
+                "last_breakpoint_message_id": breakpoint_msg_id,
             }
         )
         return {"messages": replacements, STATE_KEY: meta}

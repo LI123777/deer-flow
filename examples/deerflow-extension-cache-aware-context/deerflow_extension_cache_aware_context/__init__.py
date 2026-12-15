@@ -54,6 +54,7 @@ def install(registry, config):
             "cache_hit_discount_ratio": options.cache_hit_discount_ratio,
             "amortization_horizon_turns": options.amortization_horizon_turns,
             "adaptive_stickiness": options.adaptive_stickiness,
+            "emit_cache_breakpoints": options.emit_cache_breakpoints,
             "telemetry": telemetry.snapshot(thread_id=thread_id),
         }
 
