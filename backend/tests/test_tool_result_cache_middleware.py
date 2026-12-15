@@ -283,9 +283,7 @@ def test_vcr_record_flush_and_replay_zero_backend_executions(tmp_path):
             status="success",
         )
 
-    recorder = ToolResultCacheMiddleware(
-        ToolResultCacheConfig(enabled=True, vcr_mode="record", vcr_cassette_path=str(cassette))
-    )
+    recorder = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True, vcr_mode="record", vcr_cassette_path=str(cassette)))
     recorded = recorder.wrap_tool_call(_req("web_search", {"query": "DeerFlow VCR Cache"}, call_id="rec1"), live_handler)
     assert backend_calls["n"] == 1
     out_path = recorder.flush_vcr()
@@ -295,9 +293,7 @@ def test_vcr_record_flush_and_replay_zero_backend_executions(tmp_path):
     def failing_handler(req):
         raise AssertionError("Replay mode must not execute live backend tool")
 
-    replayer = ToolResultCacheMiddleware(
-        ToolResultCacheConfig(enabled=True, vcr_mode="replay", vcr_cassette_path=str(cassette))
-    )
+    replayer = ToolResultCacheMiddleware(ToolResultCacheConfig(enabled=True, vcr_mode="replay", vcr_cassette_path=str(cassette)))
     replayed = replayer.wrap_tool_call(_req("web_search", {"query": "  deerflow   vcr cache "}, thread_id="fresh-thread", call_id="rep1"), failing_handler)
     assert replayed.content == recorded.content
     assert replayed.tool_call_id == "rep1"
@@ -474,3 +470,211 @@ async def test_singleflight_does_not_share_errors_or_exceptions_with_waiters():
     assert r2.content == "clean-v2"
     assert attempt["n"] == 2
     assert mw.get_stats("sf-err").coalesced_hits == 0
+
+
+class _FakeAtomicRedis:
+    """Protocol-accurate in-memory Redis emulator for testing cross-worker Lua scripts."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self._lock = threading.Lock()
+        self._hashes: dict[str, dict[str, str]] = {}
+        self.fail_all = False
+
+    def _check_fail(self) -> None:
+        if self.fail_all:
+            raise ConnectionError("redis unavailable")
+
+    def hget(self, key: str, field: str) -> str | None:
+        self._check_fail()
+        with self._lock:
+            return self._hashes.get(key, {}).get(field)
+
+    def hincrby(self, key: str, field: str, amount: int = 1) -> int:
+        self._check_fail()
+        with self._lock:
+            h = self._hashes.setdefault(key, {})
+            val = int(h.get(field, "0")) + amount
+            h[field] = str(val)
+            return val
+
+    def delete(self, *keys: str) -> int:
+        self._check_fail()
+        removed = 0
+        with self._lock:
+            for k in keys:
+                if self._hashes.pop(k, None) is not None:
+                    removed += 1
+        return removed
+
+    def eval(self, script: str, numkeys: int, *keys_and_args: str):
+        import json
+
+        self._check_fail()
+        keys = keys_and_args[:numkeys]
+        args = keys_and_args[numkeys:]
+        from deerflow.agents.middlewares.tool_result_cache_backend import (
+            _LUA_BEGIN_FILE_WRITE,
+            _LUA_BEGIN_WS_WRITE,
+            _LUA_END_FILE_WRITE,
+            _LUA_END_WS_WRITE,
+            _LUA_GET,
+            _LUA_PUT,
+        )
+
+        with self._lock:
+            if script == _LUA_GET:
+                meta_k, fe_k, fi_k, ent_k = keys
+                ck, kind, path, now_s = args
+                now = float(now_s)
+                if kind in {"file", "scan"}:
+                    if int(self._hashes.get(meta_k, {}).get("inflight_ws", "0")) > 0:
+                        return None
+                    if kind == "file" and path and int(self._hashes.get(fi_k, {}).get(path, "0")) > 0:
+                        return None
+                raw = self._hashes.get(ent_k, {}).get(ck)
+                if raw is None:
+                    return None
+                entry = json.loads(raw)
+                if entry.get("ttl_seconds") is not None and (now - float(entry.get("created_at", 0.0))) > float(entry["ttl_seconds"]):
+                    self._hashes.get(ent_k, {}).pop(ck, None)
+                    return None
+                cur_ws = int(self._hashes.get(meta_k, {}).get("workspace_epoch", "0"))
+                if kind == "file":
+                    cur_fe = int(self._hashes.get(fe_k, {}).get(path, "0"))
+                    if int(entry.get("file_epoch", -1)) != cur_fe or int(entry.get("workspace_epoch", -1)) != cur_ws:
+                        self._hashes.get(ent_k, {}).pop(ck, None)
+                        return None
+                elif kind == "scan":
+                    if int(entry.get("workspace_epoch", -1)) != cur_ws:
+                        self._hashes.get(ent_k, {}).pop(ck, None)
+                        return None
+                return raw
+
+            if script == _LUA_PUT:
+                meta_k, fe_k, fi_k, ent_k = keys
+                ck, kind, path, cap_fe_s, cap_ws_s, payload_json, _ttl = args
+                cap_fe, cap_ws = int(cap_fe_s), int(cap_ws_s)
+                if kind in {"file", "scan"}:
+                    if int(self._hashes.get(meta_k, {}).get("inflight_ws", "0")) > 0:
+                        return 0
+                    if kind == "file" and path and int(self._hashes.get(fi_k, {}).get(path, "0")) > 0:
+                        return 0
+                cur_ws = int(self._hashes.get(meta_k, {}).get("workspace_epoch", "0"))
+                if kind == "file":
+                    cur_fe = int(self._hashes.get(fe_k, {}).get(path, "0"))
+                    if cur_fe != cap_fe or cur_ws != cap_ws:
+                        return 0
+                elif kind == "scan":
+                    if cur_ws != cap_ws:
+                        return 0
+                self._hashes.setdefault(ent_k, {})[ck] = payload_json
+                return 1
+
+            if script == _LUA_BEGIN_FILE_WRITE:
+                meta_k, fe_k, fi_k = keys
+                path = args[0]
+                if path:
+                    h_fi = self._hashes.setdefault(fi_k, {})
+                    h_fi[path] = str(int(h_fi.get(path, "0")) + 1)
+                    h_fe = self._hashes.setdefault(fe_k, {})
+                    h_fe[path] = str(int(h_fe.get(path, "0")) + 1)
+                h_m = self._hashes.setdefault(meta_k, {})
+                h_m["workspace_epoch"] = str(int(h_m.get("workspace_epoch", "0")) + 1)
+                return 1
+
+            if script == _LUA_END_FILE_WRITE:
+                meta_k, fe_k, fi_k = keys
+                path = args[0]
+                if path:
+                    h_fi = self._hashes.setdefault(fi_k, {})
+                    cur = int(h_fi.get(path, "0"))
+                    if cur <= 1:
+                        h_fi.pop(path, None)
+                    else:
+                        h_fi[path] = str(cur - 1)
+                    h_fe = self._hashes.setdefault(fe_k, {})
+                    h_fe[path] = str(int(h_fe.get(path, "0")) + 1)
+                h_m = self._hashes.setdefault(meta_k, {})
+                h_m["workspace_epoch"] = str(int(h_m.get("workspace_epoch", "0")) + 1)
+                return 1
+
+            if script == _LUA_BEGIN_WS_WRITE:
+                (meta_k,) = keys
+                h_m = self._hashes.setdefault(meta_k, {})
+                h_m["inflight_ws"] = str(int(h_m.get("inflight_ws", "0")) + 1)
+                h_m["workspace_epoch"] = str(int(h_m.get("workspace_epoch", "0")) + 1)
+                return 1
+
+            if script == _LUA_END_WS_WRITE:
+                (meta_k,) = keys
+                h_m = self._hashes.setdefault(meta_k, {})
+                cur = int(h_m.get("inflight_ws", "0"))
+                h_m["inflight_ws"] = str(max(0, cur - 1))
+                h_m["workspace_epoch"] = str(int(h_m.get("workspace_epoch", "0")) + 1)
+                return 1
+
+        raise AssertionError("Unexpected Lua script")
+
+
+@pytest.mark.asyncio
+async def test_redis_backend_shares_cache_across_workers_and_enforces_write_barrier():
+    from deerflow.agents.middlewares.tool_result_cache_backend import RedisToolResultCacheBackend
+    from deerflow.agents.middlewares.tool_result_cache_middleware import ToolResultCacheStore
+
+    fake_redis = _FakeAtomicRedis()
+    # Two independent worker stores sharing only the Redis backend (simulating batch_task workers).
+    backend_a = RedisToolResultCacheBackend(client=fake_redis, key_prefix="test:tc")
+    backend_b = RedisToolResultCacheBackend(client=fake_redis, key_prefix="test:tc")
+    cfg = ToolResultCacheConfig(enabled=True, backend="redis", redis_url="redis://secret-pass@localhost:6379/0")
+    mw_a = ToolResultCacheMiddleware(cfg, store=ToolResultCacheStore(backend=backend_a))
+    mw_b = ToolResultCacheMiddleware(cfg, store=ToolResultCacheStore(backend=backend_b))
+
+    # Release policy exposes backend mode but NEVER leaks redis_url credentials.
+    import json
+
+    policy = mw_a.release_policy_parameters()
+    assert policy["backend"] == "redis"
+    assert "redis_url" not in policy
+    assert "secret-pass" not in json.dumps(policy)
+
+    file_state = {"content": "v1", "reads": 0}
+
+    async def read_handler(req):
+        file_state["reads"] += 1
+        return ToolMessage(content=file_state["content"], tool_call_id=req.tool_call["id"], name="read_file", status="success")
+
+    # Worker A misses & populates Redis; Worker B hits across process boundary.
+    r1 = await mw_a.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r1", thread_id="thr-x"), read_handler)
+    r2 = await mw_b.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r2", thread_id="thr-x"), read_handler)
+    assert r1.content == "v1"
+    assert r2.content == "v1"
+    assert file_state["reads"] == 1
+    assert mw_b.get_stats("thr-x").hits == 1
+
+    # Worker A starts write barrier -> Worker B bypasses cache & cannot write stale v1 back.
+    mw_a.store.begin_file_write("thr-x", "/mnt/user-data/workspace/core.py")
+    r_mid = await mw_b.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r3", thread_id="thr-x"), read_handler)
+    assert r_mid.content == "v1"
+    assert file_state["reads"] == 2  # forced bypass during remote in-flight write
+    file_state["content"] = "v2"
+    mw_a.store.end_file_write("thr-x", "/mnt/user-data/workspace/core.py")
+
+    # Worker B reads fresh v2 (stale v1 was rejected by Lua write barrier).
+    r4 = await mw_b.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r4", thread_id="thr-x"), read_handler)
+    assert r4.content == "v2"
+    assert file_state["reads"] == 3
+
+    # Fail-open: Redis outage must not break tool execution.
+    fake_redis.fail_all = True
+    r5 = await mw_b.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r5", thread_id="thr-x"), read_handler)
+    assert r5.content == "v2"
+    assert file_state["reads"] == 4
+
+
+def test_redis_backend_config_requires_redis_url():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="redis_url"):
+        ToolResultCacheConfig(enabled=True, backend="redis")

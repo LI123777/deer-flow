@@ -46,6 +46,11 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from deerflow.agents.middlewares.tool_result_cache_backend import (
+    CachedPayload,
+    RedisToolResultCacheBackend,
+    ToolResultCacheBackend,
+)
 from deerflow.agents.middlewares.tool_result_meta import TOOL_META_KEY
 from deerflow.agents.middlewares.tool_transform_meta import append_tool_transform
 from deerflow.config.tool_result_cache_config import ToolResultCacheConfig
@@ -250,14 +255,20 @@ class ToolResultCacheStore:
         max_entries_per_thread: int = 128,
         max_tracked_threads: int = 100,
         clock: Callable[[], float] | None = None,
+        backend: ToolResultCacheBackend | None = None,
     ) -> None:
         self._max_entries = max(1, max_entries_per_thread)
         self._max_threads = max(1, max_tracked_threads)
         self._clock = clock or time.monotonic
+        self._backend = backend
         self._lock = threading.Lock()
         self._buckets: OrderedDict[str, _ThreadCacheBucket] = OrderedDict()
         self._sync_flights: dict[tuple[str, str], _SyncFlight] = {}
         self._async_flights: dict[tuple[int, str, str], _AsyncFlight] = {}
+
+    @property
+    def is_remote_backend(self) -> bool:
+        return bool(self._backend is not None and self._backend.is_remote)
 
     def _bucket_locked(self, thread_id: str) -> _ThreadCacheBucket:
         bucket = self._buckets.get(thread_id)
@@ -312,6 +323,25 @@ class ToolResultCacheStore:
         target_path: str | None,
     ) -> _CacheEntry | None:
         now = self._clock()
+        if self._backend is not None:
+            remote = self._backend.get(thread_id, key, kind=kind, target_path=target_path, now=now)
+            with self._lock:
+                bucket = self._bucket_locked(thread_id)
+                if remote is None:
+                    bucket.misses += 1
+                    return None
+                bucket.hits += 1
+            return _CacheEntry(
+                content=copy.deepcopy(remote.content),
+                additional_kwargs=copy.deepcopy(remote.additional_kwargs),
+                created_at=remote.created_at,
+                ttl_seconds=remote.ttl_seconds,
+                kind=remote.kind,
+                target_path=remote.target_path,
+                file_epoch=remote.file_epoch,
+                workspace_epoch=remote.workspace_epoch,
+            )
+
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             entry = self._lookup_entry_locked(bucket, key, kind=kind, target_path=target_path, now=now)
@@ -500,6 +530,31 @@ class ToolResultCacheStore:
         captured_workspace_epoch: int,
     ) -> _CacheEntry | None:
         now = self._clock()
+        if self._backend is not None:
+            payload = CachedPayload(
+                content=copy.deepcopy(content),
+                additional_kwargs=copy.deepcopy(additional_kwargs),
+                created_at=now,
+                ttl_seconds=ttl_seconds,
+                kind=kind,
+                target_path=target_path,
+                file_epoch=captured_file_epoch,
+                workspace_epoch=captured_workspace_epoch,
+            )
+            written = self._backend.put(thread_id, key, payload, max_entries_per_thread=self._max_entries)
+            if not written:
+                return None
+            return _CacheEntry(
+                content=copy.deepcopy(payload.content),
+                additional_kwargs=copy.deepcopy(payload.additional_kwargs),
+                created_at=payload.created_at,
+                ttl_seconds=payload.ttl_seconds,
+                kind=payload.kind,
+                target_path=payload.target_path,
+                file_epoch=payload.file_epoch,
+                workspace_epoch=payload.workspace_epoch,
+            )
+
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             # Reject stale writes if a concurrent mutation is in flight or happened while the tool ran.
@@ -529,6 +584,8 @@ class ToolResultCacheStore:
             return entry
 
     def snapshot_epochs(self, thread_id: str, target_path: str | None) -> tuple[int, int]:
+        if self._backend is not None:
+            return self._backend.capture_epochs(thread_id, target_path=target_path)
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             return bucket.file_epochs.get(target_path or "", 0), bucket.workspace_epoch
@@ -557,6 +614,8 @@ class ToolResultCacheStore:
             bucket = self._bucket_locked(thread_id)
             bucket.in_flight_file_writes[slot] = bucket.in_flight_file_writes.get(slot, 0) + 1
             self._invalidate_file_locked(bucket, path)
+        if self._backend is not None:
+            self._backend.begin_file_write(thread_id, path)
 
     def end_file_write(self, thread_id: str, path: str | None) -> None:
         """Post-invalidate *path* and release the in-flight write barrier after mutation completes."""
@@ -569,6 +628,8 @@ class ToolResultCacheStore:
             else:
                 bucket.in_flight_file_writes.pop(slot, None)
             self._invalidate_file_locked(bucket, path)
+        if self._backend is not None:
+            self._backend.end_file_write(thread_id, path)
 
     def begin_workspace_write(self, thread_id: str) -> None:
         """Pre-invalidate workspace caches and register an in-flight workspace mutation barrier."""
@@ -576,6 +637,8 @@ class ToolResultCacheStore:
             bucket = self._bucket_locked(thread_id)
             bucket.in_flight_workspace_writes += 1
             self._invalidate_workspace_locked(bucket)
+        if self._backend is not None:
+            self._backend.begin_workspace_write(thread_id)
 
     def end_workspace_write(self, thread_id: str) -> None:
         """Post-invalidate workspace caches and release the workspace mutation barrier."""
@@ -583,18 +646,24 @@ class ToolResultCacheStore:
             bucket = self._bucket_locked(thread_id)
             bucket.in_flight_workspace_writes = max(0, bucket.in_flight_workspace_writes - 1)
             self._invalidate_workspace_locked(bucket)
+        if self._backend is not None:
+            self._backend.end_workspace_write(thread_id)
 
     def invalidate_file(self, thread_id: str, path: str | None) -> None:
         """Invalidate cached reads for *path* and all workspace scan caches."""
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             self._invalidate_file_locked(bucket, path)
+        if self._backend is not None:
+            self._backend.invalidate_file(thread_id, path)
 
     def invalidate_workspace(self, thread_id: str) -> None:
         """Conservatively invalidate ALL file-read and scan caches on *thread_id*."""
         with self._lock:
             bucket = self._bucket_locked(thread_id)
             self._invalidate_workspace_locked(bucket)
+        if self._backend is not None:
+            self._backend.invalidate_workspace(thread_id)
 
     def record_bypass(self, thread_id: str) -> None:
         with self._lock:
@@ -622,6 +691,18 @@ class ToolResultCacheStore:
                 self._buckets.pop(thread_id, None)
             else:
                 self._buckets.clear()
+        if self._backend is not None:
+            self._backend.reset(thread_id=thread_id)
+
+
+def _build_cache_backend(config: ToolResultCacheConfig, *, clock: Callable[[], float] | None = None) -> ToolResultCacheBackend | None:
+    if config.backend == "redis":
+        return RedisToolResultCacheBackend(
+            redis_url=config.redis_url,
+            key_prefix=config.redis_key_prefix,
+            clock=clock,
+        )
+    return None
 
 
 _SHARED_STORE_LOCK = threading.Lock()
@@ -637,8 +718,22 @@ def get_shared_tool_result_cache_store(config: ToolResultCacheConfig | None = No
             _SHARED_STORE = ToolResultCacheStore(
                 max_entries_per_thread=cfg.max_entries_per_thread,
                 max_tracked_threads=cfg.max_tracked_threads,
+                backend=_build_cache_backend(cfg),
             )
         return _SHARED_STORE
+
+
+def peek_shared_tool_result_cache_store() -> ToolResultCacheStore | None:
+    """Return the shared tool-result cache store if initialized, without allocating one."""
+    with _SHARED_STORE_LOCK:
+        return _SHARED_STORE
+
+
+def reset_shared_tool_result_cache_store(thread_id: str | None = None) -> None:
+    """Reset one thread or all tracked threads in the shared tool-result cache store."""
+    store = peek_shared_tool_result_cache_store()
+    if store is not None:
+        store.reset(thread_id=thread_id)
 
 
 class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
@@ -657,6 +752,7 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
             max_entries_per_thread=self._config.max_entries_per_thread,
             max_tracked_threads=self._config.max_tracked_threads,
             clock=clock,
+            backend=_build_cache_backend(self._config, clock=clock),
         )
         self._vcr_lock = threading.Lock()
         self._vcr_entries: dict[str, dict[str, Any]] = {}
@@ -731,6 +827,7 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
     def release_policy_parameters(self) -> dict[str, object]:
         return {
             "enabled": self._config.enabled,
+            "backend": self._config.backend,
             "web_ttl_seconds": self._config.web_ttl_seconds,
             "max_entries_per_thread": self._config.max_entries_per_thread,
             "max_tracked_threads": self._config.max_tracked_threads,
@@ -948,11 +1045,17 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
         thread_id = self._thread_id(request)
 
         if tool_name in _FILE_WRITE_TOOLS or tool_name in _WORKSPACE_MUTATING_TOOLS:
-            write_path = self._begin_invalidation(thread_id, tool_name, raw_args)
+            if self._store.is_remote_backend:
+                write_path = await asyncio.to_thread(self._begin_invalidation, thread_id, tool_name, raw_args)
+            else:
+                write_path = self._begin_invalidation(thread_id, tool_name, raw_args)
             try:
                 return await handler(request)
             finally:
-                self._end_invalidation(thread_id, tool_name, write_path)
+                if self._store.is_remote_backend:
+                    await asyncio.to_thread(self._end_invalidation, thread_id, tool_name, write_path)
+                else:
+                    self._end_invalidation(thread_id, tool_name, write_path)
 
         kind = self._classify_tool(tool_name)
         if kind is None:
@@ -964,6 +1067,30 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
         if key is None:
             self._store.record_bypass(thread_id)
             return await handler(request)
+
+        if self._store.is_remote_backend:
+            cached = await asyncio.to_thread(self._store.get, thread_id, key, kind=kind, target_path=target_path)
+            if cached is not None:
+                return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
+            file_epoch, ws_epoch = await asyncio.to_thread(self._store.snapshot_epochs, thread_id, target_path)
+            result = await handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                await asyncio.to_thread(
+                    self._store.put,
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+                self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
+            return result
 
         if self._config.vcr_mode == "replay":
             cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)

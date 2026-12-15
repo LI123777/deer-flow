@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from deerflow.config._boolean_guards import reject_boolean
 
@@ -19,6 +19,19 @@ class ToolResultCacheConfig(BaseModel):
     enabled: bool = Field(
         default=False,
         description="Whether to enable thread-scoped caching for idempotent read-only tools",
+    )
+    backend: Literal["memory", "redis"] = Field(
+        default="memory",
+        description="Storage backend: process-local 'memory' (default) or cross-worker atomic-Lua 'redis'",
+    )
+    redis_url: str | None = Field(
+        default=None,
+        description="Redis connection URL when backend='redis' (supports $VAR resolution; excluded from release fingerprint)",
+    )
+    redis_key_prefix: str = Field(
+        default="deerflow:tool_cache",
+        min_length=1,
+        description="Redis key prefix when backend='redis'",
     )
     web_ttl_seconds: float = Field(
         default=300.0,
@@ -61,3 +74,9 @@ class ToolResultCacheConfig(BaseModel):
     @classmethod
     def _reject_boolean_ints(cls, value: object, info: ValidationInfo) -> object:
         return reject_boolean(value, info, kind="an integer")
+
+    @model_validator(mode="after")
+    def _validate_backend(self) -> ToolResultCacheConfig:
+        if self.backend == "redis" and (not self.redis_url or not self.redis_url.strip()):
+            raise ValueError("redis_url must be configured when tool_result_cache.backend is 'redis'")
+        return self

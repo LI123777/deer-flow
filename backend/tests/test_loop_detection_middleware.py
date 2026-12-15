@@ -2155,3 +2155,83 @@ class TestStagnationCycleAndJitterDetection:
         warnings = [m.content for msgs in model.seen_messages for m in msgs if isinstance(m, HumanMessage) and m.name == "loop_warning"]
         assert any("ModuleNotFoundError" in str(w) for w in warnings)
         assert len(model.seen_messages) <= 5
+
+    def test_cross_subagent_blackboard_shares_dead_end_without_mutating_system_prompt(self):
+        from types import SimpleNamespace
+
+        from langchain_core.messages import SystemMessage
+
+        from deerflow.agents.middlewares.subagent_blackboard import (
+            SubagentBlackboardMiddleware,
+            get_shared_subagent_blackboard,
+            reset_shared_subagent_blackboard,
+        )
+        from deerflow.agents.middlewares.tool_error_handling_middleware import ToolErrorHandlingMiddleware
+
+        tid = "bb-shared-thread"
+        reset_shared_subagent_blackboard(tid)
+        try:
+
+            @as_tool
+            def bash(command: str) -> str:
+                """Run shell command."""
+                raise RuntimeError("ModuleNotFoundError: No module named 'proprietary_sdk'\nExit Code: 2")
+
+            cmds = ["pytest", "pip list", "python -c 'import proprietary_sdk'", "env"]
+            responses = [AIMessage(content="", tool_calls=[{"id": f"s{i}", "name": "bash", "args": {"command": cmd}}]) for i, cmd in enumerate(cmds)] + [AIMessage(content="Blocked.")]
+            model = _CapturingFakeMessagesListChatModel(responses=responses)
+            mw_sub_a = LoopDetectionMiddleware(jitter_warn_threshold=3, jitter_hard_limit=4, share_stagnation_advisories=True)
+            graph = create_agent(model=model, tools=[bash], middleware=[ToolErrorHandlingMiddleware(), mw_sub_a])
+            graph.invoke({"messages": [("user", "Audit module A")]}, context={"thread_id": tid, "run_id": "sub-a"})
+
+            board = get_shared_subagent_blackboard()
+            advisories_for_b = board.list_advisories(tid, exclude_run_id="sub-b")
+            assert len(advisories_for_b) == 1
+            assert advisories_for_b[0].tool_name == "bash"
+            assert "ModuleNotFoundError" in advisories_for_b[0].error_signature
+            # Own run does not receive redundant self-advisory.
+            assert board.list_advisories(tid, exclude_run_id="sub-a") == []
+
+            # Sibling Subagent B gets <subagent-advisory> as trailing HumanMessage; SystemMessage untouched!
+            bb_mw = SubagentBlackboardMiddleware(blackboard=board)
+            sys_msg = SystemMessage(content="Immutable static system prompt.")
+            u_msg = HumanMessage(content="Audit module B")
+            captured = {}
+
+            class _FakeReq:
+                def __init__(self, system_message, messages, runtime):
+                    self.system_message = system_message
+                    self.messages = messages
+                    self.runtime = runtime
+
+                def override(self, **kw):
+                    return _FakeReq(
+                        kw.get("system_message", self.system_message),
+                        kw.get("messages", self.messages),
+                        self.runtime,
+                    )
+
+            req_b = _FakeReq(sys_msg, [u_msg], SimpleNamespace(context={"thread_id": tid, "run_id": "sub-b"}))
+
+            def _capture_handler(r):
+                captured["req"] = r
+                return AIMessage(content="Skipped dead end.")
+
+            bb_mw.wrap_model_call(req_b, _capture_handler)
+            assert captured["req"].system_message is sys_msg
+            assert len(captured["req"].messages) == 2
+            assert isinstance(captured["req"].messages[-1], HumanMessage)
+            assert captured["req"].messages[-1].name == "subagent_advisory"
+            assert "ModuleNotFoundError" in captured["req"].messages[-1].content
+
+            # Record an unrelated remote advisory, then execute a successful file write -> workspace advisory clears, remote stays.
+            board.record(tid, tool_name="web_fetch", error_signature="HTTP_403", target_signature="docs.internal", source_run_id="sub-a")
+            write_req = SimpleNamespace(
+                tool_call={"name": "str_replace", "id": "w1", "args": {"path": "/mnt/user-data/workspace/fix.py"}},
+                runtime=SimpleNamespace(context={"thread_id": tid, "run_id": "sub-b"}),
+            )
+            bb_mw.wrap_tool_call(write_req, lambda _r: ToolMessage(content="ok", tool_call_id="w1", name="str_replace", status="success"))
+            remaining = board.list_advisories(tid, exclude_run_id="sub-b")
+            assert [a.tool_name for a in remaining] == ["web_fetch"]
+        finally:
+            reset_shared_subagent_blackboard(tid)

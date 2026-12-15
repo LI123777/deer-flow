@@ -602,6 +602,12 @@ def _build_runtime_middlewares(
 
         tail.append(ToolResultCacheMiddleware.from_config(tool_result_cache_config))
 
+    loop_detection_config = getattr(app_config, "loop_detection", None)
+    if loop_detection_config is not None and getattr(loop_detection_config, "share_stagnation_advisories", False):
+        from deerflow.agents.middlewares.subagent_blackboard import SubagentBlackboardMiddleware
+
+        tail.append(SubagentBlackboardMiddleware())
+
     tail.append(
         ToolErrorHandlingMiddleware(
             app_config=app_config,

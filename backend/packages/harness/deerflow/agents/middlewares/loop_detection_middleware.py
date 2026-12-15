@@ -78,7 +78,7 @@ import uuid
 from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, override
+from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import urlsplit
 
 from langchain.agents import AgentState
@@ -641,6 +641,8 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
         jitter_warn_threshold: int = _DEFAULT_JITTER_WARN_THRESHOLD,
         jitter_hard_limit: int = _DEFAULT_JITTER_HARD_LIMIT,
         jitter_similarity_threshold: float = _DEFAULT_JITTER_SIMILARITY_THRESHOLD,
+        share_stagnation_advisories: bool = False,
+        blackboard: Any = None,
     ):
         super().__init__()
         self.warn_threshold = warn_threshold
@@ -655,6 +657,8 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
         self.jitter_warn_threshold = jitter_warn_threshold
         self.jitter_hard_limit = jitter_hard_limit
         self.jitter_similarity_threshold = jitter_similarity_threshold
+        self.share_stagnation_advisories = share_stagnation_advisories
+        self._blackboard = blackboard
         self._default_tool_freq_thresholds = (tool_freq_warn, tool_freq_hard_limit)
         self._tool_freq_overrides: dict[str, tuple[int, int]] = tool_freq_overrides or {}
         # Layer 2's windowed frequency metrics must be able to reach their
@@ -727,6 +731,7 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
             "jitter_warn_threshold": self.jitter_warn_threshold,
             "jitter_hard_limit": self.jitter_hard_limit,
             "jitter_similarity_threshold": self.jitter_similarity_threshold,
+            "share_stagnation_advisories": self.share_stagnation_advisories,
         }
 
     @classmethod
@@ -746,6 +751,7 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
             jitter_warn_threshold=config.jitter_warn_threshold,
             jitter_hard_limit=config.jitter_hard_limit,
             jitter_similarity_threshold=config.jitter_similarity_threshold,
+            share_stagnation_advisories=config.share_stagnation_advisories,
         )
 
     def _get_thread_id(self, runtime: Runtime) -> str:
@@ -1387,6 +1393,8 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
         # Keep the shared loop-detection lock's critical section bounded; the
         # journal append is cheap and non-blocking but does not belong under it.
         self._record_audit_event(decision, runtime)
+        if self.share_stagnation_advisories and decision.detection_layer in {"pingpong_cycle", "jitter_stagnation"}:
+            self._publish_blackboard_advisory(state, decision, runtime)
         warning = decision.message
 
         if decision.hard_stop:
@@ -1430,6 +1438,32 @@ class LoopDetectionMiddleware(AgentMiddleware[AgentState]):
             return None
 
         return None
+
+    def _publish_blackboard_advisory(
+        self,
+        state: AgentState,
+        decision: _LoopDecision,
+        runtime: Runtime,
+    ) -> None:
+        """Publish a sanitized dead-end advisory to the thread-shared subagent blackboard."""
+        from deerflow.agents.middlewares.subagent_blackboard import get_shared_subagent_blackboard
+
+        messages = state.get("messages", [])
+        prev = _previous_observation(messages, distinguish_error_signature=True)
+        error_sig = prev.error_signature if prev is not None and prev.error_signature else decision.detection_layer
+        target_sig = prev.target_signature if prev is not None else None
+        tool_name = decision.tool_names[0] if decision.tool_names else "tool"
+        thread_id = self._get_thread_id(runtime)
+        run_id = self._get_run_id(runtime)
+        board = self._blackboard if self._blackboard is not None else get_shared_subagent_blackboard()
+        board.record(
+            thread_id,
+            tool_name=tool_name,
+            error_signature=error_sig,
+            target_signature=target_sig,
+            detection_layer=decision.detection_layer,
+            source_run_id=str(run_id) if run_id is not None else None,
+        )
 
     def _clear_current_run_pending_warnings(self, runtime: Runtime) -> None:
         """Drop pending warnings owned by the current thread/run."""

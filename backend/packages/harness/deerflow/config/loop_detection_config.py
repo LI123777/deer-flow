@@ -99,6 +99,10 @@ class LoopDetectionConfig(BaseModel):
         le=1.0,
         description="Minimum normalized token Jaccard similarity to classify two calls as argument jitter",
     )
+    share_stagnation_advisories: bool = Field(
+        default=False,
+        description="Opt-in: publish sanitized stagnation dead-end advisories to the thread-scoped cross-subagent failure blackboard",
+    )
 
     @field_validator(
         "warn_threshold",
