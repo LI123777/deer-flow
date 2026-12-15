@@ -102,3 +102,39 @@ def test_offline_v0_baseline_is_deterministic_and_surfaces_real_gaps() -> None:
     md = render_markdown_report(first)
     assert "Middleware Efficiency Benchmark Report" in md
     assert "naive_per_turn_prune" in md
+
+
+@pytest.mark.benchmark
+def test_repo_audit_e2e_offline_three_arm_ablation() -> None:
+    from scripts.benchmark.middleware_efficiency.repo_audit_e2e import (
+        render_e2e_markdown,
+        run_offline_e2e_ablation,
+    )
+
+    report = run_offline_e2e_ablation()
+    arms = report["arms"]
+    arm_a = arms["vanilla_qwen_plus"]
+    arm_b = arms["full_stack_qwen_plus"]
+    arm_c = arms["full_stack_tiered"]
+
+    # Every arm passes real pytest on disk after fixing both bugs.
+    for arm in (arm_a, arm_b, arm_c):
+        assert arm["tests_passed_on_disk"] is True
+        assert arm["stale_read"] is False
+        assert arm["b2_fixer_false_positive"] is False
+        assert arm["board_summary"]["by_status"]["verified"] == 2
+        assert arm["board_summary"]["by_status"]["blocked"] == 1
+
+    # Full stack cuts backend tool execs via B3 cross-subagent cache + B2 trap hard-stop & blackboard.
+    assert arm_b["total_backend_execs"] < arm_a["total_backend_execs"]
+    assert arm_b["b3_cache_hits"] + arm_b["b3_coalesced_hits"] >= 2
+    assert arm_b["b2_trap_hard_stopped"] is True
+    assert arm_b["blackboard_advisories_shared"] >= 1
+    assert arm_b["b1_breakpoints_emitted"] is True
+
+    # Tiered model routing (Arm C) lowers effective cost strictly below single-model full stack (Arm B) and vanilla (Arm A).
+    assert arm_c["simulated_effective_cost_cny"] < arm_b["simulated_effective_cost_cny"] < arm_a["simulated_effective_cost_cny"]
+
+    md = render_e2e_markdown(report)
+    assert "vanilla_qwen_plus" in md
+    assert "full_stack_tiered" in md

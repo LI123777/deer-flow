@@ -42,12 +42,15 @@ jobs:
       - name: Run Module B, extension contract, and regression tests
         working-directory: backend
         run: >-
-          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync pytest -q
+          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync pytest -q
           tests/test_tool_result_model_view.py
+          tests/test_patched_openai.py
           tests/test_loop_detection_middleware.py
           tests/test_loop_detection_config.py
           tests/test_tool_result_cache_middleware.py
           tests/test_token_usage_middleware.py
+          tests/test_thread_token_usage.py
+          tests/test_client_stream_usage.py
           tests/test_extension_host_contracts.py
           tests/test_extension_documentation.py
           tests/test_extension_package_ci.py
@@ -58,6 +61,7 @@ jobs:
           tests/test_detect_blocking_io_static.py
           tests/test_bench_middleware_efficiency.py
           ../examples/deerflow-extension-cache-aware-context/tests/test_cache_aware_context.py
+          ../examples/deerflow-extension-repo-auditor/tests/test_repo_auditor.py
 
       - name: Verify deterministic offline benchmark reproducibility
         working-directory: backend
@@ -78,15 +82,25 @@ jobs:
           packages/extension-api/deerflow_extension_api/__init__.py
           packages/harness/deerflow/config/loop_detection_config.py
           packages/harness/deerflow/config/tool_result_cache_config.py
+          packages/harness/deerflow/config/model_config.py
           packages/harness/deerflow/config/app_config.py
+          packages/harness/deerflow/models/patched_openai.py
+          packages/harness/deerflow/models/factory.py
           packages/harness/deerflow/agents/middlewares/tool_error_handling_middleware.py
           packages/harness/deerflow/agents/middlewares/token_usage_middleware.py
           packages/harness/deerflow/agents/middlewares/loop_detection_middleware.py
           packages/harness/deerflow/agents/middlewares/tool_result_cache_middleware.py
+          packages/harness/deerflow/agents/middlewares/tool_result_cache_backend.py
+          packages/harness/deerflow/agents/middlewares/subagent_blackboard.py
+          app/gateway/routers/threads.py
+          app/gateway/routers/thread_runs.py
           tests/test_tool_result_model_view.py
+          tests/test_patched_openai.py
           tests/test_loop_detection_middleware.py
           tests/test_tool_result_cache_middleware.py
           tests/test_token_usage_middleware.py
+          tests/test_thread_token_usage.py
+          tests/test_client_stream_usage.py
           tests/test_extension_host_contracts.py
           tests/test_extension_documentation.py
           tests/test_middleware_release_policy.py
@@ -109,16 +123,22 @@ jobs:
         working-directory: backend
         run: uv sync --locked
 
-      - name: Build and verify extension wheel contract
-        run: uv run --project backend --no-sync python scripts/check_extension.py examples/deerflow-extension-cache-aware-context
+      - name: Build and verify extension wheel contracts
+        run: |
+          uv run --project backend --no-sync python scripts/check_extension.py examples/deerflow-extension-cache-aware-context
+          uv run --project backend --no-sync python scripts/check_extension.py examples/deerflow-extension-repo-auditor
 
       - name: Run isolated extension tests and ruff checks
         shell: bash
         run: |
-          cd examples/deerflow-extension-cache-aware-context
-          uv venv --python 3.12
-          uv pip install -e ../../backend/packages/extension-api
-          uv pip install -e ".[dev]"
-          uv run --no-project pytest -q
-          uv run --no-project ruff check .
-          uv run --no-project ruff format --check .
+          for ext in examples/deerflow-extension-cache-aware-context examples/deerflow-extension-repo-auditor; do
+            (
+              cd "$ext"
+              uv venv --python 3.12
+              uv pip install -e ../../backend/packages/extension-api
+              uv pip install -e ".[dev]"
+              uv run --no-project pytest -q
+              uv run --no-project ruff check .
+              uv run --no-project ruff format --check .
+            )
+          done

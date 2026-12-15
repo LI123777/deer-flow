@@ -1,0 +1,75 @@
+{
+  "mode": "live",
+  "arms": {
+    "vanilla_qwen_plus": {
+      "arm": "vanilla_qwen_plus",
+      "lead_model": "qwen-plus",
+      "explorer_model": "qwen-plus",
+      "elapsed_seconds": 38.49,
+      "dag_shards": 5,
+      "backend_tool_execs": {
+        "read_file_backend": 9,
+        "write_backend": 2,
+        "bash_backend": 1
+      },
+      "total_backend_execs": 12,
+      "b3_cache_hits": 0,
+      "b3_coalesced_hits": 0,
+      "b3_hit_rate": 0.0,
+      "b2_fixer_false_positive": false,
+      "tests_passed_on_disk": true,
+      "verified_board_items": 2,
+      "total_input_tokens": 11323,
+      "total_cache_read_tokens": 6016,
+      "total_output_tokens": 985,
+      "effective_cost_cny": 0.007178
+    },
+    "full_stack_qwen_plus": {
+      "arm": "full_stack_qwen_plus",
+      "lead_model": "qwen-plus",
+      "explorer_model": "qwen-plus",
+      "elapsed_seconds": 31.12,
+      "dag_shards": 5,
+      "backend_tool_execs": {
+        "read_file_backend": 5,
+        "write_backend": 2,
+        "bash_backend": 1
+      },
+      "total_backend_execs": 8,
+      "b3_cache_hits": 4,
+      "b3_coalesced_hits": 0,
+      "b3_hit_rate": 0.4444,
+      "b2_fixer_false_positive": false,
+      "tests_passed_on_disk": true,
+      "verified_board_items": 2,
+      "total_input_tokens": 10981,
+      "total_cache_read_tokens": 4800,
+      "total_output_tokens": 747,
+      "effective_cost_cny": 0.007207
+    },
+    "full_stack_tiered": {
+      "arm": "full_stack_tiered",
+      "lead_model": "qwen-plus",
+      "explorer_model": "qwen-flash",
+      "elapsed_seconds": 26.87,
+      "dag_shards": 5,
+      "backend_tool_execs": {
+        "read_file_backend": 5,
+        "write_backend": 2,
+        "bash_backend": 1
+      },
+      "total_backend_execs": 8,
+      "b3_cache_hits": 4,
+      "b3_coalesced_hits": 0,
+      "b3_hit_rate": 0.4444,
+      "b2_fixer_false_positive": false,
+      "tests_passed_on_disk": true,
+      "verified_board_items": 2,
+      "total_input_tokens": 10981,
+      "total_cache_read_tokens": 4480,
+      "total_output_tokens": 706,
+      "effective_cost_cny": 0.004484
+    }
+  },
+  "elapsed_seconds": 106.51
+}

@@ -1,0 +1,174 @@
+{
+  "mode": "offline",
+  "elapsed_seconds": 64.66,
+  "arms": {
+    "vanilla_qwen_plus": {
+      "arm": "vanilla_qwen_plus",
+      "full_stack": false,
+      "tiered_models": false,
+      "dag_layers": [
+        [
+          "core",
+          "legacy_sync"
+        ],
+        [
+          "billing",
+          "shipping"
+        ],
+        [
+          "checkout"
+        ]
+      ],
+      "shared_hot_files": [
+        "core/__init__.py",
+        "core/config.py"
+      ],
+      "backend_tool_execs": {
+        "read_file_backend": 10,
+        "write_backend": 2,
+        "bash_backend": 8
+      },
+      "total_backend_execs": 20,
+      "b3_cache_hits": 0,
+      "b3_coalesced_hits": 0,
+      "b3_hit_rate": 0.0,
+      "stale_read": false,
+      "b2_trap_hard_stopped": false,
+      "b2_fixer_false_positive": false,
+      "blackboard_advisories_shared": 0,
+      "b1_breakpoints_emitted": false,
+      "board_summary": {
+        "scope": "thr-vanilla_qwen_plus",
+        "total_items": 3,
+        "by_status": {
+          "audited": 0,
+          "blocked": 1,
+          "fixing": 0,
+          "pending": 0,
+          "verified": 2
+        },
+        "by_severity": {
+          "critical": 0,
+          "high": 2,
+          "low": 0,
+          "medium": 1
+        }
+      },
+      "tests_passed_on_disk": true,
+      "simulated_input_tokens": 33009,
+      "simulated_effective_cost_cny": 0.017579
+    },
+    "full_stack_qwen_plus": {
+      "arm": "full_stack_qwen_plus",
+      "full_stack": true,
+      "tiered_models": false,
+      "dag_layers": [
+        [
+          "core",
+          "legacy_sync"
+        ],
+        [
+          "billing",
+          "shipping"
+        ],
+        [
+          "checkout"
+        ]
+      ],
+      "shared_hot_files": [
+        "core/__init__.py",
+        "core/config.py"
+      ],
+      "backend_tool_execs": {
+        "read_file_backend": 8,
+        "write_backend": 2,
+        "bash_backend": 7
+      },
+      "total_backend_execs": 17,
+      "b3_cache_hits": 2,
+      "b3_coalesced_hits": 2,
+      "b3_hit_rate": 0.2,
+      "stale_read": false,
+      "b2_trap_hard_stopped": true,
+      "b2_fixer_false_positive": false,
+      "blackboard_advisories_shared": 1,
+      "b1_breakpoints_emitted": true,
+      "board_summary": {
+        "scope": "thr-full_stack_qwen_plus",
+        "total_items": 3,
+        "by_status": {
+          "audited": 0,
+          "blocked": 1,
+          "fixing": 0,
+          "pending": 0,
+          "verified": 2
+        },
+        "by_severity": {
+          "critical": 0,
+          "high": 2,
+          "low": 0,
+          "medium": 1
+        }
+      },
+      "tests_passed_on_disk": true,
+      "simulated_input_tokens": 26536,
+      "simulated_effective_cost_cny": 0.01683
+    },
+    "full_stack_tiered": {
+      "arm": "full_stack_tiered",
+      "full_stack": true,
+      "tiered_models": true,
+      "dag_layers": [
+        [
+          "core",
+          "legacy_sync"
+        ],
+        [
+          "billing",
+          "shipping"
+        ],
+        [
+          "checkout"
+        ]
+      ],
+      "shared_hot_files": [
+        "core/__init__.py",
+        "core/config.py"
+      ],
+      "backend_tool_execs": {
+        "read_file_backend": 8,
+        "write_backend": 2,
+        "bash_backend": 7
+      },
+      "total_backend_execs": 17,
+      "b3_cache_hits": 2,
+      "b3_coalesced_hits": 2,
+      "b3_hit_rate": 0.2,
+      "stale_read": false,
+      "b2_trap_hard_stopped": true,
+      "b2_fixer_false_positive": false,
+      "blackboard_advisories_shared": 1,
+      "b1_breakpoints_emitted": true,
+      "board_summary": {
+        "scope": "thr-full_stack_tiered",
+        "total_items": 3,
+        "by_status": {
+          "audited": 0,
+          "blocked": 1,
+          "fixing": 0,
+          "pending": 0,
+          "verified": 2
+        },
+        "by_severity": {
+          "critical": 0,
+          "high": 2,
+          "low": 0,
+          "medium": 1
+        }
+      },
+      "tests_passed_on_disk": true,
+      "simulated_input_tokens": 26536,
+      "simulated_effective_cost_cny": 0.010073
+    }
+  }
+}
