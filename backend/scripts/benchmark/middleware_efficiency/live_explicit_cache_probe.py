@@ -118,13 +118,25 @@ def _run_arm(*, api_key: str, model_name: str, explicit: bool, salt: str) -> dic
 def render_markdown(report: dict[str, Any]) -> str:
     imp = report["implicit_arm"]
     exp = report["explicit_arm"]
+    imp_row = (
+        f"| `implicit` (`explicit_cache_breakpoints=False`) | {imp['overall_hit_rate'] * 100:.1f}% "
+        f"| {imp['warm_turns_hit_rate'] * 100:.1f}% "
+        f"| {imp['total_input_tokens']} / {imp['total_cache_read_tokens']} / {imp['total_output_tokens']} "
+        f"| ¥{imp['cost_cny']:.6f} | {imp['non_invasive_original_messages_preserved']} |\n"
+    )
+    exp_row = (
+        f"| `explicit` (`explicit_cache_breakpoints=True`) | {exp['overall_hit_rate'] * 100:.1f}% "
+        f"| {exp['warm_turns_hit_rate'] * 100:.1f}% "
+        f"| {exp['total_input_tokens']} / {exp['total_cache_read_tokens']} / {exp['total_output_tokens']} "
+        f"| ¥{exp['cost_cny']:.6f} | {exp['non_invasive_original_messages_preserved']} |\n"
+    )
     return (
         "# Live DashScope Long-Prefix (>= 2,000 Tokens) Explicit vs Implicit Cache Probe\n\n"
         f"- **Model**: `{report['model']}` (isolated per-arm system prompt salt to prevent cross-arm cache leakage)\n\n"
         "| Arm | Overall Hit Rate | Warm-Turn Hit Rate (T2-T4) | Total Input / Cache Read / Output | Real Bill (CNY) | Non-Invasive |\n"
         "| --- | ---: | ---: | ---: | ---: | :---: |\n"
-        f"| `implicit` (`explicit_cache_breakpoints=False`) | {imp['overall_hit_rate']*100:.1f}% | {imp['warm_turns_hit_rate']*100:.1f}% | {imp['total_input_tokens']} / {imp['total_cache_read_tokens']} / {imp['total_output_tokens']} | ¥{imp['cost_cny']:.6f} | {imp['non_invasive_original_messages_preserved']} |\n"
-        f"| `explicit` (`explicit_cache_breakpoints=True`) | {exp['overall_hit_rate']*100:.1f}% | {exp['warm_turns_hit_rate']*100:.1f}% | {exp['total_input_tokens']} / {exp['total_cache_read_tokens']} / {exp['total_output_tokens']} | ¥{exp['cost_cny']:.6f} | {exp['non_invasive_original_messages_preserved']} |\n"
+        + imp_row
+        + exp_row
     )
 
 

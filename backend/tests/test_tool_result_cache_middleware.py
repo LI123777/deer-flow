@@ -517,6 +517,7 @@ class _FakeAtomicRedis:
         from deerflow.agents.middlewares.tool_result_cache_backend import (
             _LUA_BEGIN_FILE_WRITE,
             _LUA_BEGIN_WS_WRITE,
+            _LUA_CAPTURE_EPOCHS,
             _LUA_END_FILE_WRITE,
             _LUA_END_WS_WRITE,
             _LUA_GET,
@@ -524,6 +525,13 @@ class _FakeAtomicRedis:
         )
 
         with self._lock:
+            if script == _LUA_CAPTURE_EPOCHS:
+                meta_k, fe_k = keys
+                path = args[0]
+                ws = int(self._hashes.get(meta_k, {}).get("workspace_epoch", "0"))
+                fe = int(self._hashes.get(fe_k, {}).get(path, "0")) if path else 0
+                return [fe, ws]
+
             if script == _LUA_GET:
                 meta_k, fe_k, fi_k, ent_k = keys
                 ck, kind, path, now_s = args
@@ -671,6 +679,47 @@ async def test_redis_backend_shares_cache_across_workers_and_enforces_write_barr
     r5 = await mw_b.awrap_tool_call(_req("read_file", {"path": "/mnt/user-data/workspace/core.py"}, call_id="r5", thread_id="thr-x"), read_handler)
     assert r5.content == "v2"
     assert file_state["reads"] == 4
+
+
+def test_sync_wrap_tool_call_shares_redis_cache_and_enforces_write_barrier():
+    import time as _time
+
+    from deerflow.agents.middlewares.tool_result_cache_backend import RedisToolResultCacheBackend
+    from deerflow.agents.middlewares.tool_result_cache_middleware import ToolResultCacheStore
+
+    fake_redis = _FakeAtomicRedis()
+    store_a = ToolResultCacheStore(backend=RedisToolResultCacheBackend(client=fake_redis, key_prefix="test:sync"))
+    store_b = ToolResultCacheStore(backend=RedisToolResultCacheBackend(client=fake_redis, key_prefix="test:sync"))
+    assert store_a._clock is _time.time
+
+    cfg = ToolResultCacheConfig(enabled=True, backend="redis", redis_url="redis://localhost:6379/0")
+    mw_a = ToolResultCacheMiddleware(cfg, store=store_a)
+    mw_b = ToolResultCacheMiddleware(cfg, store=store_b)
+
+    state = {"content": "v1", "reads": 0}
+
+    def read_handler(req):
+        state["reads"] += 1
+        return ToolMessage(content=state["content"], tool_call_id=req.tool_call["id"], name="read_file", status="success")
+
+    r1 = mw_a.wrap_tool_call(_req("read_file", {"path": "/w/a.py"}, call_id="s1", thread_id="thr-sync"), read_handler)
+    r2 = mw_b.wrap_tool_call(_req("read_file", {"path": "/w/a.py"}, call_id="s2", thread_id="thr-sync"), read_handler)
+    assert r1.content == "v1"
+    assert r2.content == "v1"
+    assert state["reads"] == 1
+    assert mw_b.get_stats("thr-sync").hits == 1
+
+    # Writer on worker A opens write barrier -> worker B bypasses cache & cannot write stale v1 back.
+    mw_a.store.begin_file_write("thr-sync", "/w/a.py")
+    r_mid = mw_b.wrap_tool_call(_req("read_file", {"path": "/w/a.py"}, call_id="s3", thread_id="thr-sync"), read_handler)
+    assert r_mid.content == "v1"
+    assert state["reads"] == 2
+    state["content"] = "v2"
+    mw_a.store.end_file_write("thr-sync", "/w/a.py")
+
+    r3 = mw_b.wrap_tool_call(_req("read_file", {"path": "/w/a.py"}, call_id="s4", thread_id="thr-sync"), read_handler)
+    assert r3.content == "v2"
+    assert state["reads"] == 3
 
 
 def test_redis_backend_config_requires_redis_url():

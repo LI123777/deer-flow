@@ -259,8 +259,15 @@ class ToolResultCacheStore:
     ) -> None:
         self._max_entries = max(1, max_entries_per_thread)
         self._max_threads = max(1, max_tracked_threads)
-        self._clock = clock or time.monotonic
         self._backend = backend
+        if clock is not None:
+            self._clock = clock
+        elif backend is not None and backend.is_remote:
+            # Distributed backends compare timestamps across OS processes/hosts;
+            # wall-clock epoch seconds avoid per-host monotonic origin drift.
+            self._clock = time.time
+        else:
+            self._clock = time.monotonic
         self._lock = threading.Lock()
         self._buckets: OrderedDict[str, _ThreadCacheBucket] = OrderedDict()
         self._sync_flights: dict[tuple[str, str], _SyncFlight] = {}
@@ -951,6 +958,29 @@ class ToolResultCacheMiddleware(AgentMiddleware[AgentState]):
                     captured_file_epoch=file_epoch,
                     captured_workspace_epoch=ws_epoch,
                 )
+            return result
+
+        if self._store.is_remote_backend:
+            cached = self._store.get(thread_id, key, kind=kind, target_path=target_path)
+            if cached is not None:
+                return self._build_hit_message(cached, tool_name=tool_name, tool_call_id=tool_call_id)
+            file_epoch, ws_epoch = self._store.snapshot_epochs(thread_id, target_path)
+            result = handler(request)
+            if _is_cacheable_result(result, max_entry_chars=self._config.max_entry_chars):
+                assert isinstance(result, ToolMessage)
+                ttl = self._config.web_ttl_seconds if kind == "web" else None
+                self._store.put(
+                    thread_id,
+                    key,
+                    content=result.content,
+                    additional_kwargs=dict(result.additional_kwargs or {}),
+                    ttl_seconds=ttl,
+                    kind=kind,
+                    target_path=target_path,
+                    captured_file_epoch=file_epoch,
+                    captured_workspace_epoch=ws_epoch,
+                )
+                self._record_vcr_entry(key, tool_name=tool_name, norm_args=norm_args, result=result)
             return result
 
         mode, cached, flight = self._store.acquire_sync_flight(thread_id, key, kind=kind, target_path=target_path)

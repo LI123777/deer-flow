@@ -259,6 +259,18 @@ redis.call('HINCRBY', meta_key, 'workspace_epoch', 1)
 return 1
 """
 
+_LUA_CAPTURE_EPOCHS = """
+local meta_key = KEYS[1]
+local fepochs_key = KEYS[2]
+local target_path = ARGV[1]
+local ws = tonumber(redis.call('HGET', meta_key, 'workspace_epoch') or '0')
+local fe = 0
+if target_path ~= '' then
+    fe = tonumber(redis.call('HGET', fepochs_key, target_path) or '0')
+end
+return {fe, ws}
+"""
+
 
 class RedisToolResultCacheBackend:
     """Atomic Lua-backed Redis backend for cross-worker tool result caching.
@@ -286,13 +298,18 @@ class RedisToolResultCacheBackend:
         self._client = client
         self._key_prefix = key_prefix.rstrip(":")
         self._key_ttl_seconds = max(60, int(key_ttl_seconds))
-        self._clock = clock or time.monotonic
+        self._clock = clock or time.time
 
     def _get_client(self) -> Any:
         if self._client is None:
             import redis
 
-            self._client = redis.Redis.from_url(self._redis_url, decode_responses=True)
+            self._client = redis.Redis.from_url(
+                self._redis_url,
+                decode_responses=True,
+                socket_connect_timeout=1.0,
+                socket_timeout=1.0,
+            )
         return self._client
 
     def _keys(self, thread_id: str) -> tuple[str, str, str, str]:
@@ -308,6 +325,10 @@ class RedisToolResultCacheBackend:
         meta_key, fepochs_key, _, _ = self._keys(thread_id)
         try:
             client = self._get_client()
+            if hasattr(client, "eval"):
+                res = client.eval(_LUA_CAPTURE_EPOCHS, 2, meta_key, fepochs_key, target_path or "")
+                if isinstance(res, (list, tuple)) and len(res) == 2:
+                    return int(res[0] or 0), int(res[1] or 0)
             ws = int(client.hget(meta_key, "workspace_epoch") or 0)
             fe = int(client.hget(fepochs_key, target_path or "") or 0) if target_path else 0
             return fe, ws

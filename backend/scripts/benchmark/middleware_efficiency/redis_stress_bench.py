@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing as mp
+import os
 import statistics
 import tempfile
 import threading
@@ -131,7 +132,10 @@ def _mp_writer_worker(
         def write_handler(req: Any, target_ver: int = ver) -> ToolMessage:
             # Small simulated disk-write duration so reader processes actively race mid-write.
             time.sleep(0.01)
-            Path(shared_file).write_text(f"payload-v{target_ver}", encoding="utf-8")
+            # Atomic rename avoids non-atomic O_TRUNC 0-byte torn reads on POSIX.
+            tmp_path = Path(f"{shared_file}.tmp.{target_ver}")
+            tmp_path.write_text(f"payload-v{target_ver}", encoding="utf-8")
+            os.replace(tmp_path, shared_file)
             return ToolMessage(content="OK", tool_call_id=req.tool_call["id"], name="str_replace", status="success")
 
         t0 = time.perf_counter()
@@ -175,9 +179,12 @@ def _mp_hotkey_worker(
         )
 
     for i in range(calls_per_worker):
-        url = urls[(worker_id * 3 + i) % len(urls)]
-        # Alternate normalized-equivalent URL variants across processes.
-        variant = url.upper() + "/" if (i % 2 == 1) else url
+        idx = (worker_id * 3 + i) % len(urls)
+        # Alternate normalized-equivalent URL variants across processes (scheme/host case, query order, slash, fragment).
+        if i % 2 == 1:
+            variant = f"HTTPS://DOCS.EXAMPLE.COM/spec/{idx}/?b=2&a=1#section"
+        else:
+            variant = urls[idx]
         t0 = time.perf_counter()
         mw.wrap_tool_call(_req("web_fetch", {"url": variant}, call_id=f"h-{worker_id}-{i}", thread_id=thread_id), fetch_handler)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -421,9 +428,15 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- **Write-Barrier Read Latency**: P50 `{rl['p50']} ms`, P95 `{rl['p95']} ms`, P99 `{rl['p99']} ms`")
     if hk:
         hl = hk["lua_roundtrip_ms"]
+        dedup_line = (
+            f"- **Cross-Process Hot-Key Dedup**: {hk['worker_processes']} OS processes, "
+            f"{hk['total_calls']} calls over {hk['unique_urls']} URLs -> "
+            f"**{hk['cache_hits']} hits (`{hk['hit_rate'] * 100:.1f}%`)**, "
+            f"only `{hk['backend_execs']}` backend executions"
+        )
         lines.extend(
             [
-                f"- **Cross-Process Hot-Key Dedup**: {hk['worker_processes']} OS processes, {hk['total_calls']} calls over {hk['unique_urls']} URLs -> **{hk['cache_hits']} hits (`{hk['hit_rate'] * 100:.1f}%`)**, only `{hk['backend_execs']}` backend executions",
+                dedup_line,
                 f"- **Redis Lua Hot-Key Latency**: P50 `{hl['p50']} ms`, P95 `{hl['p95']} ms`, P99 `{hl['p99']} ms`",
             ]
         )
@@ -457,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
 
     assert report["write_barrier_stress"]["stale_reads"] == 0, "Detected stale read under write barrier!"
     assert report["fail_open"]["fail_open_ok"] is True, "Fail-open check failed!"
+    if "hotkey_dedup_stress" in report:
+        assert report["hotkey_dedup_stress"]["hit_rate"] >= 0.80, "Cross-process Redis hot-key dedup hit rate unexpectedly low!"
     return 0
 
 
