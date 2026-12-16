@@ -2,7 +2,9 @@ import { expect, test } from "@rstest/core";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import {
+  formatCacheHitRate,
   retainThreadTokenUsagePlaceholder,
+  selectCacheTelemetry,
   selectContextUsage,
   threadTokenUsageQueryKey,
   threadTokenUsageToTokenUsage,
@@ -181,4 +183,92 @@ test("selectContextUsage returns null when context_usage is missing", () => {
   ).toBeNull();
   expect(selectContextUsage(null)).toBeNull();
   expect(selectContextUsage(undefined)).toBeNull();
+});
+
+test("selectCacheTelemetry extracts prompt KV cache and tool cache economics", () => {
+  const response: ThreadTokenUsageResponse = {
+    ..._baseResponse,
+    prompt_cache_economics: {
+      scope: "thread-1",
+      tracked_threads: 1,
+      steps: 4,
+      total_input_tokens: 16_000,
+      total_cache_read_tokens: 13_600,
+      total_cache_miss_tokens: 2_400,
+      total_output_tokens: 800,
+      overall_cache_hit_rate: 0.85,
+      cache_bust_count: 1,
+      bust_causes: { system_message_mutated: 1 },
+      last_cache_hit_rate: 0.92,
+      last_prefix_preserved: true,
+      last_suspected_cause: "system_message_mutated",
+    },
+    tool_result_cache: {
+      hits: 6,
+      misses: 2,
+      invalidations: 1,
+      bypasses: 0,
+      coalesced_hits: 3,
+      hit_rate: 0.75,
+    },
+  };
+
+  expect(selectCacheTelemetry(response)).toEqual({
+    promptCache: {
+      steps: 4,
+      cacheReadTokens: 13_600,
+      cacheMissTokens: 2_400,
+      overallHitRate: 0.85,
+      cacheBustCount: 1,
+      lastSuspectedCause: "system_message_mutated",
+    },
+    toolCache: {
+      hits: 6,
+      misses: 2,
+      invalidations: 1,
+      bypasses: 0,
+      coalescedHits: 3,
+      hitRate: 0.75,
+    },
+  });
+});
+
+test("selectCacheTelemetry returns null when cache blocks are absent or empty", () => {
+  expect(selectCacheTelemetry(_baseResponse)).toBeNull();
+  expect(
+    selectCacheTelemetry({
+      ..._baseResponse,
+      prompt_cache_economics: {
+        scope: "thread-1",
+        tracked_threads: 0,
+        steps: 0,
+        total_input_tokens: 0,
+        total_cache_read_tokens: 0,
+        total_cache_miss_tokens: 0,
+        total_output_tokens: 0,
+        overall_cache_hit_rate: 0,
+        cache_bust_count: 0,
+        bust_causes: {},
+        last_cache_hit_rate: null,
+        last_prefix_preserved: null,
+        last_suspected_cause: null,
+      },
+      tool_result_cache: {
+        hits: 0,
+        misses: 0,
+        invalidations: 0,
+        bypasses: 0,
+        coalesced_hits: 0,
+        hit_rate: 0,
+      },
+    }),
+  ).toBeNull();
+  expect(selectCacheTelemetry(null)).toBeNull();
+});
+
+test("formatCacheHitRate clamps and formats percentage to one decimal place", () => {
+  expect(formatCacheHitRate(0.8456)).toBe("84.6%");
+  expect(formatCacheHitRate(1.2)).toBe("100.0%");
+  expect(formatCacheHitRate(-0.1)).toBe("0.0%");
+  expect(formatCacheHitRate(null)).toBe("0.0%");
 });

@@ -77,6 +77,7 @@ import {
   useThreadTokenUsage,
 } from "@/core/threads/hooks";
 import {
+  selectCacheTelemetry,
   selectContextUsage,
   threadTokenUsageToTokenUsage,
 } from "@/core/threads/token-usage";
@@ -147,6 +148,7 @@ export default function ChatPage() {
   const branchThread = useBranchThread();
   const backendTokenUsage = threadTokenUsageToTokenUsage(threadTokenUsage.data);
   const contextUsage = selectContextUsage(threadTokenUsage.data);
+  const cacheTelemetry = selectCacheTelemetry(threadTokenUsage.data);
   const mountedRef = useRef(false);
   useSpecificChatMode();
 
@@ -662,6 +664,7 @@ export default function ChatPage() {
                     threadId={isNewThread ? undefined : threadId}
                     backendUsage={backendTokenUsage}
                     contextUsage={contextUsage}
+                    cacheTelemetry={cacheTelemetry}
                     enabled={tokenUsageEnabled}
                     messages={thread.messages}
                     pendingMessages={pendingUsageMessages}

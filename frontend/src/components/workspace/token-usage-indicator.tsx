@@ -26,7 +26,11 @@ import {
   type TokenUsagePreferences,
   type TokenUsageViewPreset,
 } from "@/core/messages/usage-model";
-import type { ContextUsage } from "@/core/threads/token-usage";
+import {
+  formatCacheHitRate,
+  type ContextUsage,
+  type ThreadCacheTelemetry,
+} from "@/core/threads/token-usage";
 import { cn } from "@/lib/utils";
 
 import { formatContextUsagePercentage } from "./context-usage-format";
@@ -37,10 +41,96 @@ interface TokenUsageIndicatorProps {
   pendingMessages?: Message[];
   backendUsage?: TokenUsage | null;
   contextUsage?: ContextUsage | null;
+  cacheTelemetry?: ThreadCacheTelemetry | null;
   enabled?: boolean;
   preferences: TokenUsagePreferences;
   onPreferencesChange: (preferences: TokenUsagePreferences) => void;
   className?: string;
+}
+
+export function CacheEfficiencySection({
+  cacheTelemetry,
+}: {
+  cacheTelemetry?: ThreadCacheTelemetry | null;
+}) {
+  if (!cacheTelemetry) {
+    return null;
+  }
+
+  const { promptCache, toolCache } = cacheTelemetry;
+  const hitRateClass =
+    promptCache && promptCache.overallHitRate >= 0.7
+      ? "text-emerald-600 dark:text-emerald-400"
+      : promptCache && promptCache.overallHitRate < 0.4
+        ? "text-amber-600 dark:text-amber-400"
+        : "";
+
+  return (
+    <div
+      className="space-y-1 px-2 py-1 text-xs"
+      data-testid="cache-efficiency-card"
+    >
+      {promptCache && (
+        <>
+          <div className="flex justify-between gap-4">
+            <span>KV Cache Hit</span>
+            <span className={cn("font-mono font-medium", hitRateClass)}>
+              {formatCacheHitRate(promptCache.overallHitRate)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-4">
+            <span>Cached Read</span>
+            <span className="font-mono">
+              {formatTokenCount(promptCache.cacheReadTokens)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-4">
+            <span>Cache Busts</span>
+            <span
+              className={cn(
+                "font-mono",
+                promptCache.cacheBustCount > 0 &&
+                  "font-medium text-amber-600 dark:text-amber-400",
+              )}
+            >
+              {promptCache.cacheBustCount}
+            </span>
+          </div>
+          {promptCache.lastSuspectedCause && (
+            <div className="text-muted-foreground flex justify-between gap-4 text-[11px]">
+              <span>Last Cause</span>
+              <span className="truncate font-mono">
+                {promptCache.lastSuspectedCause}
+              </span>
+            </div>
+          )}
+        </>
+      )}
+      {toolCache && (
+        <div className={cn(promptCache && "border-t pt-1", "space-y-1")}>
+          <div className="flex justify-between gap-4">
+            <span>Tool Cache Hits</span>
+            <span className="font-mono">
+              {toolCache.hits}/{toolCache.hits + toolCache.misses} (
+              {formatCacheHitRate(toolCache.hitRate)})
+            </span>
+          </div>
+          {toolCache.coalescedHits > 0 && (
+            <div className="flex justify-between gap-4">
+              <span>Singleflight Coalesced</span>
+              <span className="font-mono">{toolCache.coalescedHits}</span>
+            </div>
+          )}
+          {toolCache.invalidations > 0 && (
+            <div className="flex justify-between gap-4">
+              <span>Write Invalidations</span>
+              <span className="font-mono">{toolCache.invalidations}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function TokenUsageIndicator({
@@ -49,6 +139,7 @@ export function TokenUsageIndicator({
   pendingMessages,
   backendUsage,
   contextUsage,
+  cacheTelemetry,
   enabled = false,
   preferences,
   onPreferencesChange,
@@ -102,6 +193,14 @@ export function TokenUsageIndicator({
               {contextPercentage}%
             </span>
           )}
+          {cacheTelemetry?.promptCache && (
+            <span
+              className="text-muted-foreground/80 border-l pl-1.5 font-mono"
+              title="Prompt KV Cache Hit Rate"
+            >
+              KV {Math.round(cacheTelemetry.promptCache.overallHitRate * 100)}%
+            </span>
+          )}
           <ChevronDownIcon className="size-3" />
         </Button>
       </DropdownMenuTrigger>
@@ -137,6 +236,13 @@ export function TokenUsageIndicator({
             </div>
           )}
         </div>
+        {cacheTelemetry && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Cache Efficiency</DropdownMenuLabel>
+            <CacheEfficiencySection cacheTelemetry={cacheTelemetry} />
+          </>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t.tokenUsage.view}</DropdownMenuLabel>
         <DropdownMenuRadioGroup

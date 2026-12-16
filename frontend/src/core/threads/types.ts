@@ -124,6 +124,31 @@ export interface ThreadContextUsage {
   percentage: number | null;
 }
 
+export interface ThreadPromptCacheEconomics {
+  scope: string;
+  tracked_threads: number;
+  steps: number;
+  total_input_tokens: number;
+  total_cache_read_tokens: number;
+  total_cache_miss_tokens: number;
+  total_output_tokens: number;
+  overall_cache_hit_rate: number;
+  cache_bust_count: number;
+  bust_causes: Record<string, number>;
+  last_cache_hit_rate: number | null;
+  last_prefix_preserved: boolean | null;
+  last_suspected_cause: string | null;
+}
+
+export interface ThreadToolResultCacheStats {
+  hits: number;
+  misses: number;
+  invalidations: number;
+  bypasses: number;
+  coalesced_hits: number;
+  hit_rate: number;
+}
+
 export interface ThreadTokenUsageResponse {
   thread_id: string;
   total_tokens: number;
@@ -137,4 +162,6 @@ export interface ThreadTokenUsageResponse {
     middleware: number;
   };
   context_usage?: ThreadContextUsage | null;
+  prompt_cache_economics?: ThreadPromptCacheEconomics | null;
+  tool_result_cache?: ThreadToolResultCacheStats | null;
 }
