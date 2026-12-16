@@ -98,11 +98,14 @@ From `results/live-suite-v2.json` (total API spend **¥0.1074 CNY** across 8 mul
 1. **Live DashScope Long-Prefix Explicit Breakpoints (`results/live-explicit-cache-probe.json`, `qwen-plus`, ~3,900-token system prompt, isolated per-arm salt)**:
    - `implicit` (`explicit_cache_breakpoints=False`): **23.8%** overall hit rate (**31.4%** warm-turn T2-T4, suffering multi-replica misses on T2 & T4), real bill **¥0.010842**.
    - `explicit` (`explicit_cache_breakpoints=True`, non-invasive `cache_control: {"type": "ephemeral"}` on system prompt + Turn-2 breakpoint): **74.0%** overall hit rate (**97.7%** warm-turn T2-T4: 96.7% / 98.8% / 97.6%), real bill **¥0.005663 (-47.8%)**, `non_invasive_original_messages_preserved=True`.
-2. **Real 857-File Production Repo AST & 16-Thread SQLite WAL Concurrency (`results/repo-scale-bench.json`)**:
-   - Scanned the live DeerFlow harness (`backend/packages/harness/deerflow`: **857 real Python files** -> **38 module shards** across **31 topological DAG layers**, **29 shared hot shards**).
-   - 16 concurrent threads racing to claim 20 findings (**320 attempts**): `exact_one_winner=True`, **`duplicate_claims=0`**, **`sqlite_errors=0`**, P50 **`1.15 ms`**; verification gate rejected `exit_code=1` and accepted `exit_code=0`.
-3. **Real Multi-Process Redis 7 Lua Stress (`redis_stress_bench.py`, automated in GitHub Actions `Module B CI` against `redis:7-alpine`)**:
-   - Spawns 3 reader OS processes + 1 writer OS process across 20 file-mutation epochs verifying cross-process write-barrier linearizability (`stale_reads == 0`), 4-process hot-key URL normalization deduplication + Lua P50/P95/P99 latency, and unreachable-Redis fail-open (`fail_open_ok == True`, 0 interrupted tool calls).
+2. **Real 857-File Production Repo AST & 16-Thread SQLite WAL Concurrency (`results/repo-scale-bench.json` & Linux CI Run `#49786522482`)**:
+   - Scanned the live DeerFlow harness (`backend/packages/harness/deerflow`: **857 real Python files** -> **38 module shards** across **31 topological DAG layers**, **29 shared hot shards**, median scan **`2.67 s`** on Ubuntu CI / `7.15 s` on Windows NTFS).
+   - 16 concurrent threads racing to claim 20 findings (**320 attempts**): `exact_one_winner=True`, **`duplicate_claims=0`**, **`sqlite_errors=0`**, P50 **`0.38 ms`** (P95 `9.03 ms` on Ubuntu CI; P50 `1.15 ms` on Windows); verification gate rejected `exit_code=1` and accepted `exit_code=0`.
+3. **Real Multi-Process Redis `7.4.12` Lua Stress (`redis_stress_bench.py`, Ubuntu CI Run `#49786522482` against `redis:7-alpine`)**:
+   - 3 reader OS processes + 1 writer OS process across 20 file-mutation epochs: **718 reads, `0` stale reads**, P50 **`0.79 ms`**, P95 **`1.59 ms`**, P99 **`2.38 ms`**.
+   - 4 OS processes hammering 200 calls over 10 canonical URLs (mixed scheme/host case, query order, slash, fragment): **186 hits (`93.0%`)**, only **`14`** backend executions, P50 **`0.59 ms`**, P95 **`1.49 ms`**.
+   - Unreachable-Redis fail-open: `fail_open_ok=True`, **0 interrupted tool calls**.
+   - *Real bug caught by live Redis 7 stress*: The very first real-Redis CI run uncovered that synchronous `wrap_tool_call` bypassed `self._store.is_remote_backend` (unlike `awrap_tool_call`) and used `time.monotonic` instead of distributed wall-clock `time.time`; fixed in `685ac84ae` with an atomic 1-RTT `_LUA_CAPTURE_EPOCHS` script and sync remote-backend regression test.
 
 ---
 
@@ -120,7 +123,7 @@ From `results/live-suite-v2.json` (total API spend **¥0.1074 CNY** across 8 mul
 
 ## Quick Reproduction & CI Verification
 
-GitHub Actions [`Module B CI`](https://github.com/LI123777/deer-flow/actions/workflows/module-b-ci.yml) runs on every push to `feat/middleware-efficiency` (latest run `#49459923611`: **Success in 1m 3s**, covering both `Module B Suite & Lint` and `Standalone Extension Wheel & Isolation Check` via Ubuntu + `uv 0.11.1`).
+GitHub Actions [`Module B CI`](https://github.com/LI123777/deer-flow/actions/workflows/module-b-ci.yml) runs 4 parallel jobs on every push to `feat/middleware-efficiency` (verified Run `#49786522482` on `685ac84ae`: **Success in 1m 40s**, covering `Module B Suite & Lint`, `Real Redis 7 Multi-Process Lua & Repo Scale Stress`, `Frontend Cache UI Typecheck & Tests`, and `Standalone Extension Wheel & Isolation Check`).
 
 ```bash
 # 1. Unified Phase 1-5 regression, extension contracts, static blocking_io, and offline benchmark tests (740 passed)
