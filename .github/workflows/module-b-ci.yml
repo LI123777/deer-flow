@@ -105,6 +105,91 @@ jobs:
           tests/test_extension_documentation.py
           tests/test_middleware_release_policy.py
           tests/test_bench_middleware_efficiency.py
+          scripts/benchmark/middleware_efficiency/redis_stress_bench.py
+          scripts/benchmark/middleware_efficiency/repo_scale_bench.py
+          scripts/benchmark/middleware_efficiency/live_explicit_cache_probe.py
+
+  redis-and-scale-stress:
+    name: Real Redis 7 Multi-Process Lua & Repo Scale Stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          # Must match backend/Dockerfile's UV_IMAGE tag; pinned by backend/tests/test_ci_uv_version_pin.py
+          version: "0.11.1"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Run real multi-process Redis 7 Lua write-barrier & hot-key stress test
+        working-directory: backend
+        run: >-
+          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync python
+          -m scripts.benchmark.middleware_efficiency.redis_stress_bench
+          --redis-url redis://127.0.0.1:6379/0
+          --epochs 20
+          --output-json /tmp/redis-multiprocess-stress.json
+          --output-md /tmp/redis-multiprocess-stress.md
+
+      - name: Run 857-file production repo AST & 16-thread SQLite WAL concurrency stress
+        working-directory: backend
+        run: >-
+          PYTHONPATH=.:../examples/deerflow-extension-cache-aware-context:../examples/deerflow-extension-repo-auditor PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run --no-sync python
+          -m scripts.benchmark.middleware_efficiency.repo_scale_bench
+          --output-json /tmp/repo-scale-bench.json
+          --output-md /tmp/repo-scale-bench.md
+
+  frontend-cache-ui:
+    name: Frontend Cache UI Typecheck & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Use pinned pnpm version
+        run: corepack prepare pnpm@10.26.2 --activate
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Run TypeScript typecheck
+        working-directory: frontend
+        run: pnpm typecheck
+      - name: Run ESLint on cache UI files
+        working-directory: frontend
+        run: >-
+          pnpm exec eslint
+          src/core/threads/types.ts
+          src/core/threads/token-usage.ts
+          src/components/workspace/token-usage-indicator.tsx
+          src/components/workspace/chats/chat-page.tsx
+          tests/unit/core/threads/token-usage.test.ts
+          tests/unit/components/workspace/cache-efficiency-section.test.ts
+      - name: Run cache UI unit tests
+        working-directory: frontend
+        run: >-
+          pnpm exec rstest run
+          tests/unit/core/threads/token-usage.test.ts
+          tests/unit/components/workspace/cache-efficiency-section.test.ts
 
   extension-package-isolation:
     name: Standalone Extension Wheel & Isolation Check

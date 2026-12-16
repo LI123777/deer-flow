@@ -58,6 +58,21 @@ PYTHONPATH=".:../examples/deerflow-extension-cache-aware-context:../examples/dee
   --lead-model qwen-plus --explorer-model qwen-flash --arm-pause-seconds 5 \
   --output-json scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-live.json \
   --output-md scripts/benchmark/middleware_efficiency/results/repo-audit-e2e-live.md
+
+# Real 857-file production AST DAG + 16-thread SQLite WAL concurrency stress
+PYTHONPATH=".:../examples/deerflow-extension-repo-auditor" \
+  python -m scripts.benchmark.middleware_efficiency.repo_scale_bench \
+  --output-json scripts/benchmark/middleware_efficiency/results/repo-scale-bench.json \
+  --output-md scripts/benchmark/middleware_efficiency/results/repo-scale-bench.md
+
+# Live DashScope long-prefix (>= 2,000 tokens) explicit vs implicit cache_control probe (~¥0.017)
+python -m scripts.benchmark.middleware_efficiency.live_explicit_cache_probe --model qwen-plus \
+  --output-json scripts/benchmark/middleware_efficiency/results/live-explicit-cache-probe.json \
+  --output-md scripts/benchmark/middleware_efficiency/results/live-explicit-cache-probe.md
+
+# Multi-process Redis 7 atomic Lua stress test (pass --redis-url against live Redis 7, or omit for in-process smoke)
+python -m scripts.benchmark.middleware_efficiency.redis_stress_bench \
+  --redis-url redis://127.0.0.1:6379/0 --epochs 20
 ```
 
 `--enable-b1-cache-aware` adds the `cache_aware_epoch` arm from
@@ -192,15 +207,18 @@ Combines the standalone `deerflow-extension-repo-auditor` package (AST DAG plann
 
 Live testing also validated two additional systems lessons:
 1. **Least-privilege role separation unlocks B3 caching**: scoping Explorers to read-only `[read_file]` avoided parallel `bash(pytest)` calls triggering B3's fail-closed workspace write barrier (`0% -> 44.4%` B3 read hit rate).
-2. **Short-prefix explicit `cache_control` vs implicit caching**: attaching explicit `cache_control: {"type": "ephemeral"}` to a ~50-token DashScope system prompt (< 1,024-token explicit minimum) dropped `cache_read_tokens` from `5,824` to `2,904`, empirically justifying `ModelConfig.explicit_cache_breakpoints = False` (opt-in) by default.
+2. **Explicit `cache_control` prefix-length boundary (verified both sides live)**:
+   - Short-prefix (~50-token system prompt, below DashScope's 1,024-token explicit minimum): explicit `cache_control` dropped `cache_read_tokens` from `5,824` to `2,904`.
+   - Long-prefix (`results/live-explicit-cache-probe.json`, ~3,900-token system prompt on `qwen-plus`, isolated per-arm salt): explicit `cache_control` lifted warm-turn hit rate from **31.4% to 97.7%** (overall `23.8% -> 74.0%`) and cut real bill by **−47.8%** (`¥0.010842 -> ¥0.005663`), with `non_invasive_original_messages_preserved=True`.
 
-## Historical runs
+### 4. Production-Scale AST + SQLite WAL & Real Multi-Process Redis 7 Stress
 
-- `v0-baseline`: first measurement. Found 4 cache busts per run caused by
-  `ToolErrorHandlingMiddleware` appending `_TOOL_RESULT_CONTRACT` to the system
-  message on Turn 2, not by any pruning policy.
-- `v0.1-turn2-fix`: the same run after injecting the contract on Turn 1;
-  vanilla busts drop to 0 and cost falls 3.2%.
-- `v1-full` / `v3-full-module-b`: all four B1 arms and the B3 cache arm.
-- `v4-long-horizon`: adds the 32/40-turn trajectories and is the current
-  reference run.
+- **Production repo scale (`results/repo-scale-bench.json`)**: `scan_repository_dag` on real `backend/packages/harness/deerflow` (**857 Python files**, 38 shards, 31 DAG layers, 29 shared hot shards) + 16 threads x 20 items (`320` concurrent SQLite WAL `BEGIN IMMEDIATE` claims) -> `exact_one_winner=True`, `duplicate_claims=0`, `sqlite_errors=0`, P50 `1.15 ms`.
+- **Real Redis 7 multi-process Lua stress (`redis_stress_bench.py`)**: executed on every CI push in `.github/workflows/module-b-ci.yml` against a live `redis:7-alpine` service container (3 reader OS processes + 1 writer OS process across 20 write epochs -> `0` stale reads; 4-process hot-key URL dedup; unreachable-Redis fail-open check).
+
+## Result Artifacts Retained
+
+- `v0-baseline`: initial pre-fix baseline (exposed the 4 Turn-2 `ToolErrorHandlingMiddleware` cache busts).
+- `v3-full-module-b-qwen` & `v4-long-horizon`: final offline 12-40 turn benchmarks under Qwen and DeepSeek pricing (earlier intermediate `v0.1`/`v1`/`v2` snapshots were pruned to keep the diff concise and remain in git history).
+- `live-qwen-probe`, `live-qwen-ablation`, `live-agent-ablation`, `live-suite-v2`, `live-explicit-cache-probe`: live DashScope `qwen-plus` evidence.
+- `repo-audit-e2e-offline`, `repo-audit-e2e-live`, `repo-scale-bench`: 3-arm Multi-Agent Repo Auditor ablations and 857-file production scalability evidence.
