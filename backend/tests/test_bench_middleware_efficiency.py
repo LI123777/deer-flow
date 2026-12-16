@@ -138,3 +138,41 @@ def test_repo_audit_e2e_offline_three_arm_ablation() -> None:
     md = render_e2e_markdown(report)
     assert "vanilla_qwen_plus" in md
     assert "full_stack_tiered" in md
+
+
+@pytest.mark.benchmark
+def test_redis_stress_bench_inprocess_smoke() -> None:
+    from scripts.benchmark.middleware_efficiency.redis_stress_bench import (
+        render_markdown,
+        run_inprocess_smoke,
+    )
+
+    report = run_inprocess_smoke()
+    assert report["write_barrier_stress"]["stale_reads"] == 0
+    assert report["write_barrier_stress"]["total_reads"] > 0
+    assert report["fail_open"]["fail_open_ok"] is True
+
+    md = render_markdown(report)
+    assert "Redis Multi-Process Atomic Lua Stress Benchmark" in md
+
+
+@pytest.mark.benchmark
+def test_repo_scale_bench_ast_and_sqlite_wal() -> None:
+    from pathlib import Path
+
+    from scripts.benchmark.middleware_efficiency.repo_scale_bench import (
+        render_markdown,
+        run_scale_benchmark,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    report = run_scale_benchmark(repo_root, max_files=40)
+    assert report["ast_scanner_scale"]["total_python_files"] == 40
+    assert report["sqlite_wal_concurrency"]["exact_one_winner_all_items"] is True
+    assert report["sqlite_wal_concurrency"]["duplicate_claims"] == 0
+    assert report["sqlite_wal_concurrency"]["sqlite_errors"] == 0
+    assert report["sqlite_wal_concurrency"]["gate_rejected_failing_test"] is True
+    assert report["sqlite_wal_concurrency"]["gate_accepted_passing_test"] is True
+
+    md = render_markdown(report)
+    assert "Repo-Auditor Real Production Scale" in md

@@ -1,0 +1,93 @@
+{
+  "model": "qwen-plus",
+  "timestamp": "1797419810",
+  "implicit_arm": {
+    "explicit_cache_breakpoints": false,
+    "non_invasive_original_messages_preserved": true,
+    "total_input_tokens": 16137,
+    "total_cache_read_tokens": 3840,
+    "total_output_tokens": 195,
+    "overall_hit_rate": 0.238,
+    "warm_turns_hit_rate": 0.3141,
+    "cost_cny": 0.010842,
+    "turns": [
+      {
+        "turn": 1,
+        "input_tokens": 3911,
+        "cache_read_tokens": 0,
+        "output_tokens": 96,
+        "hit_rate": 0.0,
+        "latency_s": 2.72
+      },
+      {
+        "turn": 2,
+        "input_tokens": 4028,
+        "cache_read_tokens": 0,
+        "output_tokens": 18,
+        "hit_rate": 0.0,
+        "latency_s": 0.87
+      },
+      {
+        "turn": 3,
+        "input_tokens": 4073,
+        "cache_read_tokens": 3840,
+        "output_tokens": 33,
+        "hit_rate": 0.9428,
+        "latency_s": 1.01
+      },
+      {
+        "turn": 4,
+        "input_tokens": 4125,
+        "cache_read_tokens": 0,
+        "output_tokens": 48,
+        "hit_rate": 0.0,
+        "latency_s": 1.51
+      }
+    ]
+  },
+  "explicit_arm": {
+    "explicit_cache_breakpoints": true,
+    "non_invasive_original_messages_preserved": true,
+    "total_input_tokens": 16128,
+    "total_cache_read_tokens": 11933,
+    "total_output_tokens": 199,
+    "overall_hit_rate": 0.7399,
+    "warm_turns_hit_rate": 0.9768,
+    "cost_cny": 0.005663,
+    "turns": [
+      {
+        "turn": 1,
+        "input_tokens": 3911,
+        "cache_read_tokens": 0,
+        "output_tokens": 93,
+        "hit_rate": 0.0,
+        "latency_s": 2.55
+      },
+      {
+        "turn": 2,
+        "input_tokens": 4025,
+        "cache_read_tokens": 3891,
+        "output_tokens": 18,
+        "hit_rate": 0.9667,
+        "latency_s": 0.84
+      },
+      {
+        "turn": 3,
+        "input_tokens": 4070,
+        "cache_read_tokens": 4021,
+        "output_tokens": 33,
+        "hit_rate": 0.988,
+        "latency_s": 1.14
+      },
+      {
+        "turn": 4,
+        "input_tokens": 4122,
+        "cache_read_tokens": 4021,
+        "output_tokens": 55,
+        "hit_rate": 0.9755,
+        "latency_s": 1.73
+      }
+    ]
+  },
+  "total_cost_cny": 0.016505
+}

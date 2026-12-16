@@ -1,0 +1,60 @@
+{
+  "ast_scanner_scale": {
+    "target_subpath": "backend/packages/harness/deerflow",
+    "total_python_files": 857,
+    "source_shard_count": 38,
+    "dag_layer_count": 31,
+    "shared_hot_shards": [
+      "agents",
+      "approvals",
+      "authz",
+      "community",
+      "config",
+      "constants",
+      "extensions",
+      "integrations",
+      "knowledge",
+      "knowledge_scope",
+      "mcp",
+      "mcp_scope",
+      "models",
+      "persistence",
+      "projects",
+      "reflection",
+      "runtime",
+      "sandbox",
+      "skills",
+      "storage",
+      "subagents",
+      "tools",
+      "trace_context",
+      "tracing",
+      "tui",
+      "typesafe",
+      "uploads",
+      "utils",
+      "workspace_changes"
+    ],
+    "shared_hot_file_count": 835,
+    "scan_latency_ms": {
+      "min": 6142.06,
+      "median": 7151.06,
+      "max": 9994.84
+    }
+  },
+  "sqlite_wal_concurrency": {
+    "concurrent_threads": 16,
+    "items": 20,
+    "total_claim_attempts": 320,
+    "exact_one_winner_all_items": true,
+    "duplicate_claims": 0,
+    "sqlite_errors": 0,
+    "gate_rejected_failing_test": true,
+    "gate_accepted_passing_test": true,
+    "claim_latency_ms": {
+      "p50": 1.147,
+      "p95": 113.803,
+      "p99": 538.683
+    }
+  }
+}
