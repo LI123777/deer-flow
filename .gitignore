@@ -71,3 +71,6 @@ config.yaml.bak
 
 # Monocle agent-observability trace output (local file exporter)
 .monocle/
+
+# Local interview & resume notes (keep locally, do not push)
+docs/interview_defense_guide.md

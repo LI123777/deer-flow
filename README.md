@@ -8,7 +8,7 @@
 
 > **Engineering Fork Highlights (`LI123777/deer-flow`, based on `bytedance/deer-flow` 2.0):**  
 > Deep runtime middleware & multi-agent engineering upgrades targeting **KV prompt-cache economics**, **multi-turn stagnation & cross-subagent failure sharing**, **distributed concurrent tool caching**, and a **standalone Extension-First Multi-Agent Repo Auditor** — verified across deterministic offline benchmarks, live DashScope (`qwen-plus` / `qwen-flash`) multi-step runs, and green GitHub Actions CI (`uv` wheel packaging + isolated extension tests + 740 host/extension regression tests).  
-> Full technical writeup: **[Portfolio Showcase](docs/portfolio_showcase.md)** | **[Benchmark Suite](backend/scripts/benchmark/middleware_efficiency/README.md)** | **[Cache-Aware Extension](examples/deerflow-extension-cache-aware-context/README.md)** | **[Repo Auditor Extension](examples/deerflow-extension-repo-auditor/README.md)** | **[Interview Defense & Resume](docs/interview_defense_guide.md)**
+> Full technical writeup: **[Portfolio Showcase](docs/portfolio_showcase.md)** | **[Benchmark Suite](backend/scripts/benchmark/middleware_efficiency/README.md)** | **[Cache-Aware Extension](examples/deerflow-extension-cache-aware-context/README.md)** | **[Repo Auditor Extension](examples/deerflow-extension-repo-auditor/README.md)**
 
 | Module / Upgrade | Key Engineering Contribution | Verified Impact (Offline & Live DashScope) |
 | --- | --- | --- |

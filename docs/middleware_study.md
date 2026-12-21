@@ -1,7 +1,7 @@
 # DeerFlow 中间件与上下文工程：源码实测笔记
 
 > 个人工作笔记，用于记录对 `bytedance/deer-flow`（harness `2.3.0.dev0`，base `56370da`）
-> 中间件链的实测结论。**不提交上游**，只作为方案设计与面试复盘的依据。
+> 中间件链的实测结论。**不提交上游**，只作为方案设计与工程复盘的依据。
 >
 > 所有行号对应当前 checkout；引用时以文件与函数名为准，行号会随上游变动。
 
@@ -130,7 +130,7 @@ Layer 2  per-tool frequency  : 只观察，永不 warn / stop
   32/40 轮数据集上反超 14% 的全部原因。
 - 因此评测集必须包含长轨迹，否则测到的是 `force_prune_tokens` 天花板，不是策略本身。
 
-## 8. 一句话可复述的面试版
+## 8. 一句话架构总结
 
 > DeerFlow 的中间件链是"顺序即行为"：sanitization 在最外层保证内层看到净化后的输入，
 > receipts 包住授权与写入检查，summarization 压缩后由 durable-context 把委派与技能名补回来。
